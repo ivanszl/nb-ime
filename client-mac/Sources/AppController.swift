@@ -23,6 +23,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     private lazy var capsule = Capsule()
     private var menuBar: MenuBar?
     private var cachedAgentDue = false
+    private var agentDueCheckScheduled = false
     private lazy var settingsWindow = SettingsWindow(host: self)
     private lazy var onboarding = Onboarding()
     private let edits = EditWatcher()
@@ -1076,8 +1077,20 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     }
 
     private func refreshAgentDue() {
-        cachedAgentDue = Tuning.status().isDue
-        refreshStatus()
+        // 避免在粘贴瞬间于主线程同步扫盘（会阻塞 CGEventTap 导致事件钩子超时停用）
+        guard !agentDueCheckScheduled else { return }
+        agentDueCheckScheduled = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let due = Tuning.status().isDue
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.agentDueCheckScheduled = false
+                if self.cachedAgentDue != due {
+                    self.cachedAgentDue = due
+                    self.refreshStatus()
+                }
+            }
+        }
     }
 
     private func refreshStatus() {

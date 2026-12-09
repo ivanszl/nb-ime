@@ -123,7 +123,7 @@ final class PasteDelivery {
         var hasContent: Bool { !snapshot.isEmpty }
     }
 
-    static let localRestoreDelay: TimeInterval = 0.35
+    static let localRestoreDelay: TimeInterval = 0.50
     private static let remoteSyncDelay: TimeInterval = 0.7
     private static let remoteReadWindow: TimeInterval = 2.0
     private static let transientTypes = [
@@ -475,7 +475,16 @@ final class PasteDelivery {
                 return
             }
             let postStart = now()
-            events.forEach(post)
+            if events.count == 4 {
+                post(events[0])
+                post(events[1])
+                later(0.015) { [self] in
+                    post(events[2])
+                    post(events[3])
+                }
+            } else {
+                events.forEach(post)
+            }
             timing.keyPostMS = elapsed(postStart)
             restoreOnExit = request.restore && (original.hasContent || original.wasEmpty)
             request.measure?(timing)
