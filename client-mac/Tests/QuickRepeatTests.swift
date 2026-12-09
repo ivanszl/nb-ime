@@ -1,5 +1,5 @@
 // swiftc -swift-version 5 $(rg --files Sources -g '*.swift' | rg -v '/main.swift$') Tests/PasteClock.swift Tests/QuickRepeatTests.swift -o /tmp/nbime-quick-repeat-tests
-// 从生产 Hotkey.process 进入 RecentRepeat 和 PasteDelivery；不安装钩子、不开麦、不发远端按键。
+// 从生产 Hotkey.process 进入 RecentRepeat，记录通过校验的显式重贴请求；不安装钩子、不开麦、不发远端按键。
 import Cocoa
 
 @main enum QuickRepeatTests {
@@ -14,19 +14,20 @@ import Cocoa
         let target = PasteTarget(pid: pid, bundleID: remote ? "com.carriez.rustdesk" : "com.example.editor",
                                  rustDeskSession: remote ? RustDeskPasteSession(peer: peer,platform: "Windows",swapped: false) : nil)
         let canvas = RetypeFocus.Observation(target: target,element: focus,window: AXUIElementCreateApplication(200),role: "AXGroup",inFocusedWindow: true,blocked: false)
-        return RecentRepeat.Context(target: target,element: focus,editable: editable,remote: remote ? canvas : nil)
+        let native = !remote && editable ? NativeTextDelivery(read: {
+            NativeTextDelivery.State(value: "", selection: NSRange(location: 0, length: 0))
+        }, replaceSelection: { _ in }) : nil
+        let destination = PasteFocus(target: target, element: focus, remote: nil, native: native)
+        return RecentRepeat.Context(target: target,element: focus,remote: remote ? canvas : nil,destination: destination)
     }
     final class Harness {
         let clock = PasteClock(), pb = NSPasteboard.withUniqueName()
         let hotkey: Hotkey
         var current: RecentRepeat.Context? = QuickRepeatTests.context()
         var latest: HistoryEntry? = HistoryEntry(text: "原句 Claw、Cloud。\n第二行🙂",date: Date(timeIntervalSince1970: 100),seconds: 1,app: "test")
-        var prepared = 0, requested = 0, rejected = 0, pasted: [String] = [], order: [String] = []
+        var prepared = 0, requested = 0, rejected = 0, submitted: [String] = [], order: [String] = []
         var threshold = 0.3
         lazy var repeatInput = RecentRepeat(recent: { [unowned self] in latest },context: { [unowned self] in current },later: clock.later)
-        lazy var delivery = PasteDelivery(pasteboard: pb,target: { [unowned self] in current?.target },post: { [unowned self] e in
-            if e.type == .keyDown && e.getIntegerValueField(.keyboardEventKeycode) == 9 { pasted.append(pb.string(forType: .string) ?? "") }
-        },later: clock.later,log: { _ in })
         init(_ codes: [UInt16] = [58,96,1003]) {
             let timer = clock
             hotkey = Hotkey(codes: codes,now: { timer.now })
@@ -36,7 +37,7 @@ import Cocoa
             hotkey.onRepeatPrepare = { [unowned self] in prepared += 1;repeatInput.prepare() }
             hotkey.onRepeat = { [unowned self] in
                 requested += 1;order.append("repeat")
-                repeatInput.send(paste: { [unowned self] entry,valid in delivery.paste(entry.text,restore: true,validating: valid) },rejected: { [unowned self] in rejected += 1 })
+                repeatInput.send(paste: { [unowned self] entry,valid,_ in if valid() { submitted.append(entry.text) } },rejected: { [unowned self] in rejected += 1 })
             }
             pb.setString("原剪贴板",forType: .string)
         }
@@ -71,8 +72,8 @@ import Cocoa
                 check(h.requested == 1 && h.prepared == 1,"键盘修饰键、普通键和鼠标侧键三次完整短按只触发一次")
                 check(h.order == ["down","up","down","up","down","up","repeat"],"第三次松开先结束短按，不推迟正常按下和松开回调")
                 h.clock.advance(4)
-                check(h.pasted == [original],"逐字重贴最终结果，保留 Claw、Cloud、标点和换行")
-                check(h.pb.string(forType: .string) == "原剪贴板","本机和远程仍恢复原剪贴板")
+                check(h.submitted == [original],"逐字重贴最终结果，保留 Claw、Cloud、标点和换行")
+                check(h.pb.string(forType: .string) == "原剪贴板","本机和远程提交请求时保留原剪贴板")
             }
         }
         for interrupt in [false, true] {
@@ -87,15 +88,15 @@ import Cocoa
                 h.clock.advance(0.05)
             }
             h.clock.advance(4)
-            check(h.pasted == (interrupt ? [] : [h.latest!.text]),"地球键附带事件属于同一次短按，真正的其他输入仍打断连击")
+            check(h.submitted == (interrupt ? [] : [h.latest!.text]),"地球键附带事件属于同一次短按，真正的其他输入仍打断连击")
         }
         for count in [1,2] {
             let h = Harness();for _ in 0..<count { h.tap() };h.clock.advance(4)
-            check(h.pasted.isEmpty && h.requested == 0,"一两次短按不输入，也不覆盖最近结果")
+            check(h.submitted.isEmpty && h.requested == 0,"一两次短按不输入，也不覆盖最近结果")
         }
         for duration in [0.3,0.5,1.2] {
             let h = Harness();h.tap();h.tap(duration: duration);h.tap();h.clock.advance(4)
-            check(h.requested == 0 && h.pasted.isEmpty,"任意一次达到起录阈值就不是三连按")
+            check(h.requested == 0 && h.submitted.isEmpty,"任意一次达到起录阈值就不是三连按")
         }
         do {
             let h = Harness();h.threshold = 0.1;h.tap();h.tap(duration: 0.15);h.tap();h.clock.advance(4)
@@ -145,56 +146,82 @@ import Cocoa
         }
         do {
             let h = Harness();h.triple();h.triple();h.clock.advance(8)
-            check(h.requested == 2 && h.pasted.count == 2,"每组三次短按各重贴一次，连续重贴仍走串行队列")
+            check(h.requested == 2 && h.submitted.count == 2,"每组三次短按仅交给投递入口一次")
         }
         for changed in [context(pid: 43),context(element: 101),context(peer: "two"),context(remote: false)] {
             let h = Harness();h.tap();h.current = changed;h.tap();h.tap();h.clock.advance(4)
-            check(h.pasted.isEmpty && h.rejected == 1,"连击期间切换应用、焦点或会话直接取消")
+            check(h.submitted.isEmpty && h.rejected == 1,"连击期间切换应用、焦点或会话直接取消")
             check(h.pb.string(forType: .string) == "原剪贴板","拒绝时不写剪贴板")
         }
         for missing in ["empty","unreadable","notEditable"] {
             let h = Harness()
             if missing == "empty" { h.latest = nil } else if missing == "unreadable" { h.current = nil } else { h.current = context(remote: false,editable: false) }
             h.triple();h.clock.advance(4)
-            check(h.pasted.isEmpty && h.rejected == 1,"无最近结果、读不到焦点或本机非输入区域不猜测粘贴")
+            check(h.submitted.isEmpty && h.rejected == 1,"无最近结果、读不到焦点或本机非输入区域不猜测粘贴")
         }
         do {
             let h = Harness();h.tap();h.latest = HistoryEntry(text: "新结果",date: Date(timeIntervalSince1970: 101),seconds: 1,app: "test");h.tap();h.tap();h.clock.advance(4)
-            check(h.pasted.isEmpty && h.rejected == 1,"连击中收到另一句最终结果，不把手势切换到新句或重贴旧句")
+            check(h.submitted.isEmpty && h.rejected == 1,"连击中收到另一句最终结果，不把手势切换到新句或重贴旧句")
         }
         do {
-            let h = Harness();h.triple();h.clock.advance(0.06);h.current = context(element: 101);h.clock.advance(4)
-            check(h.pasted.isEmpty,"远程同步等待期间换焦点不发送按键")
+            let h = Harness()
+            h.latest?.delivery = .unconfirmed
+            h.triple(); h.clock.advance(4)
+            check(h.submitted.isEmpty && h.rejected == 1, "结果未确认的旧句不能由三连按直接重发")
         }
         do {
-            let h = Harness();h.triple();h.clock.advance(0.06);h.pb.clearContents();h.pb.setString("用户新复制",forType: .string);h.clock.advance(4)
-            check(h.pasted.isEmpty && h.pb.string(forType: .string) == "用户新复制","远程同步期间用户复制的内容不被覆盖")
-        }
-        do {
-            let h = Harness();h.triple();h.clock.advance(0.06)
-            h.latest = HistoryEntry(text: "更晚的最终结果",date: Date(timeIntervalSince1970: 101),seconds: 1,app: "test")
+            let h = Harness()
+            h.triple()
+            h.latest?.delivery = .unconfirmed
             h.clock.advance(4)
-            check(h.pasted.isEmpty && h.pb.string(forType: .string) == "原剪贴板","发键前收到另一句结果也取消并恢复剪贴板")
+            check(h.submitted.isEmpty && h.rejected == 1, "同一条目在手势已准备后变为未确认也不能重发")
         }
         do {
             let h = Harness();h.repeatInput.prepare(expectedPID: 43,expectedElement: h.current!.element)
-            h.clock.advance(0);h.repeatInput.send(paste: { _,_ in check(false,"不应在另一进程准备成功") },rejected: { h.rejected += 1 });h.clock.advance(1)
+            h.clock.advance(0);h.repeatInput.send(paste: { _,_,_ in check(false,"不应在另一进程准备成功") },rejected: { h.rejected += 1 });h.clock.advance(1)
             check(h.rejected == 1,"延后 AX 查询仍核对首次按下的应用")
         }
         do {
             let h = Harness();h.repeatInput.prepare(expectedPID: 42,expectedElement: AXUIElementCreateApplication(101))
-            h.clock.advance(0);h.repeatInput.send(paste: { _,_ in check(false,"不应在另一焦点准备成功") },rejected: { h.rejected += 1 });h.clock.advance(1)
+            h.clock.advance(0);h.repeatInput.send(paste: { _,_,_ in check(false,"不应在另一焦点准备成功") },rejected: { h.rejected += 1 });h.clock.advance(1)
             check(h.rejected == 1,"延后 AX 查询仍核对首次按下的焦点")
         }
         do {
+            let h = Harness()
+            h.current = context(remote: false)
+            let anchored = context(remote: false, element: 101).destination
+            h.repeatInput.prepare(destination: anchored)
+            h.clock.advance(0)
+            h.repeatInput.send(paste: { _,_,_ in check(false,"不能重新选取目标") }, rejected: { h.rejected += 1 })
+            h.clock.advance(1)
+            check(h.rejected == 1, "首次按下的目的地与稍后所见元素不同时，取消手势")
+        }
+        do {
+            let h = Harness()
+            h.current = context(remote: false)
+            h.current?.destination?.stillAtEditor = h.hotkey.unchangedInput()
+            h.triple()
+            h.mouse(.leftMouseDown, button: 0)
+            h.clock.advance(1)
+            check(h.submitted.isEmpty && h.rejected == 1, "重发延时内点到复用相同元素的另一会话，取消重发")
+        }
+        do {
+            let h = Harness([96])
+            let untouched = h.hotkey.unchangedInput()
+            h.tap(96)
+            check(untouched(), "普通热键的按下与松开不会使原输入位置失效")
+            h.key(96, true, flags: CGEventFlags.maskCommand.rawValue)
+            check(!untouched(), "同一键用作应用快捷键时使旧位置失效")
+        }
+        do {
             let h = Harness();h.repeatInput.prepare();h.repeatInput.cancel();h.clock.advance(0)
-            h.repeatInput.send(paste: { _,_ in check(false,"旧查询不应复活") },rejected: { h.rejected += 1 });h.clock.advance(1)
+            h.repeatInput.send(paste: { _,_,_ in check(false,"旧查询不应复活") },rejected: { h.rejected += 1 });h.clock.advance(1)
             check(h.rejected == 1,"取消后异步焦点查询不能复活旧快照")
         }
         do {
             let h = Harness();h.repeatInput.prepare()
             for _ in 0..<2 {
-                h.repeatInput.send(paste: { _,_ in check(false,"未准备好的查询不应发出") },rejected: { h.rejected += 1 });h.clock.advance(1)
+                h.repeatInput.send(paste: { _,_,_ in check(false,"未准备好的查询不应发出") },rejected: { h.rejected += 1 });h.clock.advance(1)
             }
             check(h.rejected == 2,"手势结束时尚未读到焦点就取消，不给下一次发送遗留快照")
         }
@@ -203,7 +230,7 @@ import Cocoa
             let e = CGEvent(source: nil)!;e.type = .mouseMoved;e.flags = CGEventFlags(rawValue: option)
             _ = h.hotkey.process(e,remote: { true },replay: { _ in })
             h.clock.advance(0.05);h.key(58,false);h.clock.advance(4)
-            check(h.pasted.count == 1,"普通鼠标移动不把短按误判为组合键")
+            check(h.submitted.count == 1,"普通鼠标移动不把短按误判为组合键")
         }
         print("QuickRepeat: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }

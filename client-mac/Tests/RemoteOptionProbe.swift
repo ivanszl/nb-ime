@@ -40,13 +40,7 @@ import Cocoa
         DispatchQueue.main.asyncAfter(deadline: .now()+1) {
             if sentOption { send(58, false, []) }
         }
-        let delivery = PasteDelivery(log: { print($0) })
-        if mode == "--single" {
-            DispatchQueue.main.asyncAfter(deadline: .now()+1.3) {
-                guard sentOption, PasteTarget.frontmost() == target else { return }
-                delivery.paste("【Option 单按后自动输入成功】", restore: true)
-            }
-        }
+        // 此探针只观察 Option 抑制与组合键转发。远端画布由用户在输入法菜单取回文字。
         RunLoop.main.run(until: Date().addingTimeInterval(5))
         withExtendedLifetime(hotkey) {}
     }

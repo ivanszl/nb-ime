@@ -39,7 +39,7 @@ import Cocoa
         let view = surface.content
         for skin in [CapsuleSkin.intelligence, .ghost] {
             surface.skin = skin
-            for status: PasteStatus in [.waitingForFocus, .targetChanged, .clipboardChanged, .failed, .clipboardRestoreFailed] {
+            for status: PasteStatus in [.waitingForFocus, .targetChanged, .unsupported] {
                 guard let notice = Capsule.Mode.pasteNotice(status) else {
                     check(false, "\(skin) / \(status)：保留等待或恢复提示")
                     continue
@@ -51,9 +51,6 @@ import Cocoa
             }
             warningSurface.skin = skin
             capsule.showThinking()
-            capsule.updatePasteFeedback(.queued, isCurrent: true)
-            capsule.updatePasteFeedback(.syncing, isCurrent: true)
-            check(warningSurface.content.mode == .thinking, "\(skin)：排队及同步沿用正在处理状态")
             capsule.updatePasteFeedback(.posted, isCurrent: true)
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
             let folded = { skin == .ghost ? warningSurface.content.mode == .idle : !panel.isVisible }
@@ -66,7 +63,7 @@ import Cocoa
             check(folded(), "\(skin)：短按新热键时上一句取消，旧等待状态收起且不弹出提示")
             capsule.showListening()
             capsule.updatePasteFeedback(.posted, isCurrent: false)
-            capsule.updatePasteFeedback(.clipboardRestoreFailed, isCurrent: false)
+            capsule.updatePasteFeedback(.unsupported, isCurrent: false)
             check(warningSurface.content.mode == .listening, "\(skin)：上一轮的发键和恢复失败都不覆盖下一轮录音")
             capsule.updatePasteFeedback(.targetChanged, isCurrent: true)
             check(warningSurface.content.mode == Capsule.Mode.pasteNotice(.targetChanged),

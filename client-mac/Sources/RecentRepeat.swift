@@ -5,20 +5,30 @@ final class RecentRepeat {
     struct Context {
         let target: PasteTarget
         let element: AXUIElement
-        let editable: Bool
         let remote: RetypeFocus.Observation?
+        var destination: PasteFocus? = nil
 
         var eligible: Bool {
-            guard target.isRustDesk else { return editable }
-            guard let remote, remote.target == target, CFEqual(remote.element, element) else { return false }
-            return RetypeFocus.capture(remote) != nil
+            guard target.isRustDesk else {
+                if let destination { return destination.matchesCurrent(front: target) }
+                let role = EditWatcher.role(element)
+                return EditWatcher.isEditable(element, role: role) ||
+                    !["AXButton", "AXWindow", "AXDialog", "AXSheet", "AXToolbar", "AXMenu",
+                      "AXMenuBar", "AXPopover", "AXStaticText"].contains(role)
+            }
+            if let remote, remote.target == target, CFEqual(remote.element, element), RetypeFocus.capture(remote) != nil {
+                return true
+            }
+            return target.rustDeskSession != nil
         }
 
         func matches(_ other: Context?) -> Bool {
-            guard let other, eligible, other.eligible, target == other.target,
-                  CFEqual(element, other.element) else { return false }
-            if target.isRustDesk { return RetypeFocus.capture(remote)?.matches(other.remote) == true }
-            return true
+            guard let other, eligible, target == other.target else { return false }
+            if target.isRustDesk {
+                if let captured = RetypeFocus.capture(remote) { return captured.matches(other.remote) }
+                return true
+            }
+            return destination?.matchesCurrent(front: other.target) ?? CFEqual(element, other.element)
         }
 
         static func focused(in pid: pid_t) -> AXUIElement? {
@@ -39,8 +49,7 @@ final class RecentRepeat {
             guard let target = PasteTarget.frontmost(), let element = focused(in: target.pid) else { return nil }
             var pid: pid_t = 0
             guard AXUIElementGetPid(element, &pid) == .success, pid == target.pid else { return nil }
-            let editable = EditWatcher.isEditable(element)
-            return Context(target: target, element: element, editable: editable,
+            return Context(target: target, element: element,
                            remote: target.isRustDesk ? RetypeFocus.observe(beforeMenu: true, target: target) : nil)
         }
     }
@@ -61,20 +70,30 @@ final class RecentRepeat {
 
     func cancel() { generation += 1; prepared = nil }
 
-    func prepare(expectedPID: pid_t? = nil, expectedElement: AXUIElement? = nil) {
+    func prepare(expectedPID: pid_t? = nil, expectedElement: AXUIElement? = nil, destination: PasteFocus? = nil) {
         cancel()
         let version = generation
-        guard let entry = recent(), !entry.text.isEmpty else { return }
+        guard let entry = recent(), entry.delivery.canRetype, !entry.text.isEmpty else { return }
         // 重的 AX 会话读取离开事件钩子回调；正常录音先开始，不等连击判定。
         later(0) { [weak self] in
-            guard let self, self.generation == version, let original = self.context(), original.eligible,
+            guard let self, self.generation == version, var original = self.context(),
                   expectedPID == nil || expectedPID == original.target.pid,
                   expectedElement == nil || CFEqual(expectedElement!, original.element) else { return }
+            if let destination {
+                guard destination.target == original.target, let element = destination.element,
+                      CFEqual(element, original.element) else { return }
+                original.destination = destination
+            } else if original.destination == nil {
+                original.destination = PasteFocus(target: original.target, element: original.element,
+                    remote: RetypeFocus.capture(original.remote),
+                    native: NativeTextDelivery.capture(target: original.target, element: original.element))
+            }
+            guard original.eligible else { return }
             self.prepared = (entry, original)
         }
     }
 
-    func send(paste: @escaping (HistoryEntry, @escaping RetypeAction.Valid) -> Void, rejected: @escaping () -> Void) {
+    func send(paste: @escaping (HistoryEntry, @escaping RetypeAction.Valid, PasteFocus?) -> Void, rejected: @escaping () -> Void) {
         let captured = prepared
         generation += 1
         prepared = nil
@@ -85,8 +104,8 @@ final class RecentRepeat {
                 guard let self else { return false }
                 return self.recent()?.id == captured.entry.id && captured.context.matches(self.context())
             }
-            guard valid() else { rejected(); return }
-            paste(captured.entry, valid)
+            guard self.recent()?.delivery == captured.entry.delivery, valid() else { rejected(); return }
+            paste(captured.entry, valid, captured.context.destination)
         }
     }
 }

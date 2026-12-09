@@ -4,28 +4,28 @@ import Cocoa
 enum MicrophoneProbe {
     static func run() {
         let recorder = MicrophoneCapture()
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in recorder.woke() }
         var frames = 0, blocks = 0, failed = false
         recorder.onSamples = { frames += $0.count; blocks += 1 }
         recorder.onFailure = { error in
             failed = true
             print("MIC FAIL: \(error.localizedDescription)")
         }
+        let args = CommandLine.arguments
+        let rounds = args.firstIndex(of: "--rounds").flatMap { i in args.dropFirst(i + 1).first.flatMap(Int.init) } ?? 3
         func round(_ step: Int) {
-            frames = 0; blocks = 0
-            if step == 1 { NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification, object: nil) }
-            if step == 2 { NotificationCenter.default.post(name: .inputDevicesChanged, object: nil) }
-            // 让设备变化的准备任务先离开通知栈。
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                frames = 0; blocks = 0
                 recorder.start()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                     recorder.stop()
                     print("MIC round=\(step) device=\(recorder.input?.name ?? "麦克风") blocks=\(blocks) samples=\(frames)")
                     if frames == 0 { failed = true }
-                    if step < 2 { round(step + 1) }
+                    if step < max(1, rounds) { round(step + 1) }
                     else { print(failed ? "MIC FAIL" : "MIC PASS"); exit(failed ? 1 : 0) }
                 }
             }
         }
-        round(0)
+        round(1)
     }
 }

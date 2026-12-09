@@ -346,11 +346,7 @@ struct InputContext: Equatable {
 
     private static func readFieldSnippets(_ el: AXUIElement) -> (before: String, selected: String) {
         AXUIElementSetMessagingTimeout(el, 0.08)
-        var sub: CFTypeRef?
-        if AXUIElementCopyAttributeValue(el, kAXSubroleAttribute as CFString, &sub) == .success,
-           (sub as? String) == kAXSecureTextFieldSubrole {
-            return ("", "")
-        }
+        guard let current = EditWatcher.focused(), CFEqual(el, current), !EditWatcher.isSecure(el) else { return ("", "") }
         var selected = ""
         var selRef: CFTypeRef?
         if AXUIElementCopyAttributeValue(el, kAXSelectedTextAttribute as CFString, &selRef) == .success,

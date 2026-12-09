@@ -21,7 +21,7 @@ src=sorted((repo/'client-mac/Sources').glob('*.swift'));common=[p for p in src i
 
 testbundle=root/'NativeFocusTests.app';(testbundle/'Contents/MacOS').mkdir(parents=True,exist_ok=True)
 (testbundle/'Contents/Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier='com.newbaselab.nbime.retype-tests',CFBundleName='NBIME Retype Tests',CFBundleExecutable='NativeFocusTests',CFBundlePackageType='APPL',LSUIElement=True)))
-run(c+common+[repo/'client-mac/Tests/RetypeNativeTests.swift','-o',testbundle/'Contents/MacOS/NativeFocusTests'])
+run(c+common+[repo/'client-mac/Tests/RetypeNativeTests.swift',repo/'client-mac/Tests/DeliveryBoardCases.swift','-o',testbundle/'Contents/MacOS/NativeFocusTests'])
 run(['codesign','--force','--sign','-',str(testbundle)])
 bundle=root/'FocusHost.app';(bundle/'Contents/MacOS').mkdir(parents=True,exist_ok=True)
 info=dict(CFBundleIdentifier='com.newbaselab.nbime.focus-fixture',CFBundleName='NBIME Focus Fixture',CFBundleExecutable='FocusHost',CFBundlePackageType='APPL',LSMinimumSystemVersion='26.0')

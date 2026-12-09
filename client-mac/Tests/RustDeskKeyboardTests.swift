@@ -1,4 +1,4 @@
-// 与 RustDeskKeyboardProbe.mm 一起编译。只在内存里转换生产按键，不读写剪贴板、不向远端发字。
+// 与 RustDeskKeyboardProbe.mm 一起编译。只在内存里验证 RustDesk 历史映射，不读写剪贴板、不向远端发字。
 import Cocoa
 
 @_silgen_name("nbime_rustdesk_keyboard_probe")
@@ -8,18 +8,37 @@ func rustDeskKeyboardProbe(_ events: UnsafeRawPointer) -> Int32
 func rustDeskControlProbe(_ events: UnsafeRawPointer) -> Int32
 
 @main enum RustDeskKeyboardTests {
+    /// 完整事件还须带左侧修饰键的设备位；Flutter 用它同步左右修饰键状态。
+    /// 见 Flutter macOS KeyCodeMap_Internal.h 的 kModifierFlagMetaLeft。
+    static func shortcut(control: Bool = false) -> [CGEvent] {
+        let source = CGEventSource(stateID: .privateState)
+        let command = control ? CGEventFlags(rawValue: CGEventFlags.maskControl.rawValue | 0x1)
+                              : CGEventFlags(rawValue: CGEventFlags.maskCommand.rawValue | 0x8)
+        let modifier: CGKeyCode = control ? 59 : 55
+        let keys: [(CGKeyCode, Bool, CGEventFlags)] = [
+            (modifier, true, command), (9, true, command),
+            (9, false, command), (modifier, false, []),
+        ]
+        let events = keys.compactMap { code, down, flags -> CGEvent? in
+            guard let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) else { return nil }
+            event.flags = flags
+            return event
+        }
+        return events.count == keys.count ? events : []
+    }
+
     static func convert(_ events: [CGEvent]) -> Int32 {
         let native = events.compactMap { NSEvent(cgEvent: $0) } as NSArray
         return rustDeskKeyboardProbe(Unmanaged.passUnretained(native).toOpaque())
     }
 
     static func main() {
-        let controlEvents = PasteDelivery.shortcut(control: true).compactMap { NSEvent(cgEvent: $0) } as NSArray
+        let controlEvents = shortcut(control: true).compactMap { NSEvent(cgEvent: $0) } as NSArray
         precondition(rustDeskControlProbe(Unmanaged.passUnretained(controlEvents).toOpaque()) == 31, "真实 Flutter 转换器必须完整转发 Control+V")
-        let events = PasteDelivery.shortcut()
+        let events = shortcut()
         let result = convert(events)
         guard result == 31 else {
-            print("FAIL: 生产粘贴经过 RustDesk 的 Flutter 后，Command 没有包住 V（状态 \(result)，期望 31）")
+            print("FAIL: 旧快捷键经过 RustDesk 的 Flutter 后，Command 没有包住 V（状态 \(result)，期望 31）")
             exit(1)
         }
         // 最像的旧实现：独立 Command 事件存在，但只带不区分左右的通用标志。

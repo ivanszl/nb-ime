@@ -19,6 +19,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     private var hotkey: Hotkey!
     private let recentRepeat = RecentRepeat()
     private let pasteFlow = PasteFlow()
+    private let deliveryOrder = DictationDeliveryOrder()
     private lazy var capsule = Capsule()
     private var menuBar: MenuBar?
     private var cachedAgentDue = false
@@ -40,6 +41,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     private var showingMicWarning = false
     private var switchAfterRelease: InputDevice?
     private var frontApp = ""
+    private let previousSentence = PreviousSentence()
     private var frontDestination: PasteFocus?
     private var recordingTiming: DictationTiming?
     private var feedbackOwner: UUID?
@@ -111,7 +113,12 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         }
         if testFile == nil, demo == nil {
             netWatch.onPath = { [weak self] in self?.reconnect.pathChanged(online: $0) }
-            netWatch.onWake = { [weak self] in self?.reconnect.woke() }
+            netWatch.onWake = { [weak self] in
+                // 合盖期间可能漏掉松键。先撤回旧轮开麦许可，再让硬件处理唤醒。
+                self?.hotkey.resync()
+                self?.recorder.woke()
+                self?.reconnect.woke()
+            }
             netWatch.start()
         } else {
             reconnect.pathChanged(online: true)
@@ -130,23 +137,23 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         }
         recorder.onFailure = { [weak self] error in
             guard let self else { return }
-            let silentInput = self.phase == .recording && self.peakLevel == 0 ? self.recorder.input : nil
+            let silentInput = self.phase == .recording && self.recorder.hasSamples && self.peakLevel == 0 ? self.recorder.input : nil
             self.cancelRecording("麦克风恢复失败")
             if let device = silentInput, !device.isBuiltIn { self.showMicWarning(device) }
             else { self.capsule.show(.note("mic.slash", error.localizedDescription), for: 3) }
         }
         InputDevices.watch()
         hotkey.hitsLocalButton = { [weak self] point in self?.capsule.hitsMicrophoneButton(at: point) == true }
-        recorder.prepare()
         hotkey.onDown = { [weak self] in self?.hotkeyDown() }
         hotkey.onUp = { [weak self] in self?.hotkeyUp() }
         hotkey.tapThreshold = { Settings.current.holdThreshold }
         hotkey.onRepeatPrepare = { [weak self] in
             guard let self else { return }
-            guard self.phase == .holding || self.phase == .idle,
-                  let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
-                  let element = RecentRepeat.Context.focused(in: pid) else { self.recentRepeat.cancel(); return }
-            self.recentRepeat.prepare(expectedPID: pid, expectedElement: element)
+            guard self.phase == .holding || self.phase == .idle else { self.recentRepeat.cancel(); return }
+            let destination = self.phase == .holding ? self.frontDestination
+                : self.anchored(PasteFocus.capture(app: NSWorkspace.shared.frontmostApplication))
+            guard let destination, let element = destination.element else { self.recentRepeat.cancel(); return }
+            self.recentRepeat.prepare(expectedPID: destination.target.pid, expectedElement: element, destination: destination)
         }
         hotkey.onRepeat = { [weak self] in self?.repeatRecent() }
         hotkey.onOtherKey = { [weak self] in
@@ -254,6 +261,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     private func settingsChanged() {
         hotkey.cancelRepeat()
         let s = Settings.current
+        if !s.canReferencePreviousSentence || s.connectionKey != connKey { previousSentence.clear() }
         if s.connectionKey != connKey {
             Log.w("连接设置改了 → \(s.url)")
             connect()
@@ -266,7 +274,6 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             draft.stop()
             if phase == .recording { capsule.setPreview("") }
         }
-        recorder.prepare()   // 换了麦克风的话先把引擎建好
         refreshStatus()
     }
 
@@ -321,6 +328,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             cancelRecording("上一次没收尾")
         }
         guard client.connected else {
+            previousSentence.clear()
             feedbackOwner = nil
             edits.finish()
             Log.w("按下没反应：没连上识别服务")
@@ -332,7 +340,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         switchAfterRelease = nil
         mediaDuck.begin(enabled: Settings.current.pauseMedia)
         edits.finish()   // 又要说下一句了，上一句改成什么样就按现在的记
-        beginTiming(pressed: down)
+        let round = beginTiming(pressed: down)
         startTime = Date().timeIntervalSince1970
         adaptiveTail.reset()
         softAGC.reset()
@@ -342,8 +350,9 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         let front = NSWorkspace.shared.frontmostApplication
         frontApp = front?.localizedName ?? ""
         Caret.warmUpFrontmostApp()
-        recorder.start()
-        frontDestination = PasteFocus.capture(app: front)
+        recorder.start(id: round)
+        frontDestination = anchored(PasteFocus.capture(app: front))
+        beginSentence(round, pressed: down)
         inputContext = InputContext(appName: frontApp, bundleID: front?.bundleIdentifier ?? "")
         let id = taskId
         InputContext.captureAsync(app: front, focus: frontDestination?.element) { [weak self] ctx in
@@ -367,10 +376,23 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         }
     }
 
+    private func beginSentence(_ id: UUID, pressed: TimeInterval) {
+        deliveryOrder.begin(id, destination: frontDestination)
+        let eligible = Settings.current.canReferencePreviousSentence && !pasteFlow.isBusy
+        previousSentence.begin(id, target: eligible ? SentenceTarget.capture(frontDestination) : nil, pressed: pressed)
+    }
+
+    private func reference(_ id: UUID, destination: PasteFocus?) -> String? {
+        guard Settings.current.canReferencePreviousSentence else { return nil }
+        return previousSentence.text(for: id, at: SentenceTarget.capture(destination).flatMap(SentencePosition.read))
+    }
+
     private func hotkeyUp() {
         let releaseUptime = DictationTiming.now
         switch phase {
         case .holding:
+            if let timing = recordingTiming { deliveryOrder.finish(timing.id, .skipped) }
+            previousSentence.clear()
             mediaDuck.end()
             recorder.stop()
             recordingTiming = nil
@@ -408,11 +430,14 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         }
     }
 
-    private func beginTiming(pressed: TimeInterval) {
+    @discardableResult
+    private func beginTiming(pressed: TimeInterval) -> UUID {
+        Settings.reloadHotwords()
         let id = UUID()
         taskId = id.uuidString
         pressedAt = pressed
         recordingTiming = DictationTiming(id: id, pressed: pressed, previewEnabled: previewEnabled)
+        return id
     }
 
     private func finishTask(_ id: String, hold: TimeInterval) {
@@ -433,14 +458,18 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         let mic = recorder.input?.name ?? InputDevices.defaultName ?? "麦克风"
         let file = testFile == nil ? Recordings.save(audio, id: id) : nil
         if audio.isEmpty {
+            deliveryOrder.finish(timing.id, .skipped)
+            previousSentence.clear()
             timing.report("no_samples", console: testFile != nil)
             Log.w("麦克风没有返回采样 \(id.prefix(8)) · \(recorder.startupState.rawValue) · \(mic)")
             if testFile != nil { print("RESULT 没声音"); NSApp.terminate(nil) }
-            else { capsule.show(.note("mic.slash", "麦克风无响应 · 可退出后重开"), for: 3) }
+            else { capsule.show(.note("mic.slash", "麦克风未就绪 · 请再按住说话"), for: 3) }
             refreshStatus()
             return
         }
         guard !recorded.isEmpty else {
+            deliveryOrder.finish(timing.id, .skipped)
+            previousSentence.clear()
             timing.report("no_voice", console: testFile != nil)
             // 从头到尾没声音（无线麦的发射器没开、休眠、离太远都会这样）：一个字节都没送，送了模型也只会抄热词表
             Log.w("没声音 \(id.prefix(8)) 按压 \(String(format: "%.1f", hold))s 录音 \(String(format: "%.1f", secs))s 麦克风 \(mic)，不送去识别")
@@ -461,6 +490,8 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             return
         }
         if recorded.count < 16000 / 5 {
+            deliveryOrder.finish(timing.id, .skipped)
+            previousSentence.clear()
             timing.report("too_short", console: testFile != nil)
             send(data: "", final: true)
             if testFile != nil { print("RESULT 录音太短"); NSApp.terminate(nil) }
@@ -505,6 +536,8 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             guard let self, let timing = self.releasedAt[id] else { return }
             if self.resendRecording(id, reason: "识别等待超时") { return }
             self.releasedAt[id] = nil
+            self.deliveryOrder.finish(timing.id, .skipped)
+            if self.previousSentence.round == timing.id { self.previousSentence.clear() }
             Log.w("识别超时 \(id.prefix(8))，晚到的结果不再输入")
             self.taskAudio[id] = nil
             self.plainOf[id] = nil
@@ -522,6 +555,8 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     }
 
     private func cancelRecording(_ why: String) {
+        if let timing = recordingTiming { deliveryOrder.finish(timing.id, .skipped) }
+        previousSentence.clear()
         Log.w("取消录音：\(why)")
         if phase == .recording || phase == .finishing { recordingTiming?.report("recording_cancelled") }
         recordingTiming = nil
@@ -747,6 +782,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
                                   meta: Meta?) {
         var text = recognized
         if text.isEmpty {
+            if previousSentence.round == started.id { previousSentence.clear() }
             deliver("", recognized: "", started: started, meta: meta)
             return
         }
@@ -783,21 +819,32 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         polishing += 1
         refreshStatus()
         let raw = text
-        Polish.run(raw, clean: s.polishClean, format: s.polishFormat, hotwords: hot, context: context) { [weak self] out, note in
+        var referenced = false
+        Polish.run(raw, clean: s.polishClean, format: s.polishFormat, hotwords: hot, context: context, previousSentence: {
+            let previous = self.reference(started.id, destination: meta?.destination)
+            referenced = previous != nil
+            return previous
+        }) { [weak self] out, note in
             guard let self else { return }
             self.polishing -= 1
+            if referenced, self.reference(started.id, destination: meta?.destination) == nil {
+                let fallback = Polish.prepare(raw, clean: s.polishClean, hotwords: Polish.mergedHotwords(hot, dynamicTerms: context.dynamicTerms, in: raw)).text
+                self.deliver(fallback, recognized: raw, started: started, meta: meta)
+                return
+            }
             if note != "没开" { Log.w("润色 \(note)" + (out != raw ? "：\(out)" : "")) }
             if self.testFile != nil { self.replayText("POLISH", out, note: note) }
-            self.deliver(out, recognized: raw, started: started, meta: meta)
+            self.deliver(out, recognized: raw, started: started, meta: meta, referenced: referenced && out != raw)
         }
     }
 
-    private func deliver(_ result: String, recognized: String, started: DictationTiming, meta: Meta?) {
+    private func deliver(_ result: String, recognized: String, started: DictationTiming, meta: Meta?, referenced: Bool = false) {
         var text = result
         if Settings.current.stripShortTrailingPeriod, text.count <= 12, let last = text.last, "。.".contains(last) {
             text.removeLast()
         }
         started.finalized()
+        if text.isEmpty { deliveryOrder.finish(started.id, .skipped) }
         refreshStatus()
         if testFile != nil {
             print("RESULT \(started.releaseMilliseconds)ms \(text)")
@@ -814,76 +861,149 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             return
         }
 
-        let entry = HistoryEntry(id: started.id, text: text, date: Date(), seconds: meta?.seconds ?? 0,
-                                 app: meta?.app ?? "", audio: meta?.audio)
+        let entry = HistoryEntry(id: started.id, text: text, date: started.date, seconds: meta?.seconds ?? 0,
+                                 app: meta?.app ?? "", audio: meta?.audio, delivery: .waiting)
         if testFile == nil { History.add(entry) }
-        type(entry, from: meta?.destination, owner: started.id, timing: started,
-             recognized: recognized, join: true)
+        deliveryOrder.ready(started.id) { [weak self] decision in
+            guard let self else { return }
+            let destination: PasteFocus?
+            switch decision {
+            case .deliver(let anchored): destination = anchored
+            case .retain: destination = nil
+            }
+            self.type(entry, from: destination, owner: started.id, timing: started,
+                      recognized: recognized, join: true, beforePosting: referenced ? { [weak self] in
+                          self?.reference(started.id, destination: meta?.destination) != nil
+                      } : nil)
+        }
     }
 
     // MARK: 粘贴
 
+    private func anchored(_ captured: PasteFocus?) -> PasteFocus? {
+        guard var captured, captured.target.editorHost != nil else { return captured }
+        captured.stillAtEditor = hotkey.unchangedInput()
+        return captured
+    }
+
+    private enum DeliverySource: String { case initial, menu, hotkey }
+
     private func repeatRecent() {
         guard phase == .idle else { Log.w("取消三连按重输：录音还在进行"); return }
         let owner = feedbackOwner
-        recentRepeat.send(paste: { [weak self] entry, valid in
+        recentRepeat.send(paste: { [weak self] entry, valid, destination in
             guard let self, self.phase == .idle, self.feedbackOwner == owner,
-                  !self.pasteFlow.contains(entry.id) else { return }
+                  !self.deliveryOrder.contains(entry.id), !self.pasteFlow.contains(entry.id) else { return }
             let attempt = UUID()
             self.feedbackOwner = attempt
-            self.type(entry, from: nil, owner: attempt, validating: valid)
+            self.type(entry, from: destination, owner: attempt, source: .hotkey, validating: valid)
         }, rejected: { [weak self] in
             guard let self, self.phase == .idle, self.feedbackOwner == owner else { return }
             Log.w("取消三连按重输：最近结果或输入位置无法确认，文字仍在历史")
-            self.capsule.show(.note("exclamationmark.triangle", "未确认输入位置 · 可从菜单栏重新输入"), for: 3)
+            self.capsule.show(.note("exclamationmark.triangle", "请检查输入结果 · 菜单栏可复制"), for: 3)
         })
     }
 
     private func type(_ entry: HistoryEntry, from destination: PasteFocus?, owner: UUID,
                       timing: DictationTiming? = nil, recognized: String? = nil, join: Bool = false,
-                      validating: RetypeAction.Valid? = nil) {
-        let valid = validating ?? { destination?.matchesCurrent() == true }
+                      source: DeliverySource = .initial,
+                      validating: RetypeAction.Valid? = nil, beforePosting: (() -> Bool)? = nil) {
+        if timing == nil { previousSentence.clear() }
+        let valid = { destination?.matchesCurrent() == true && validating?() != false }
+        let supported = destination != nil
         let replay = testFile != nil
-        let wait = destination == nil ? 0 : Self.focusWait
+        var outcome: DictationDeliveryOrder.Outcome = .notSent
+        var orderFinished = false
+        var savedPending = false
+        var writeStarted = false
         var postedText = entry.text
+        func finishOrder(_ result: DictationDeliveryOrder.Outcome) {
+            guard !orderFinished, let timing else { return }
+            orderFinished = true
+            deliveryOrder.finish(timing.id, result)
+        }
         timing?.pasteSubmitted = DictationTiming.now
-        pasteFlow.submit(entry.id, wait: wait, valid: valid, send: { [weak self] report in
+        timing?.remoteDestination = destination?.target.isRustDesk == true
+        pasteFlow.submit(entry.id, wait: supported ? Self.focusWait : 0, valid: { !supported || valid() }, send: { [weak self] report in
             guard let self else { return }
+            if supported, !replay {
+                let eligible = timing == nil ? History.canRetype(entry)
+                    : History.items.contains { $0.id == entry.id && $0.delivery == .waiting }
+                guard eligible else { report(.targetChanged); return }
+                // 若在写调用中退出，重启后应显示结果未知。先写盘，再让宿主做最终校验。
+                History.markDelivery(entry.id, .pending)
+                savedPending = true
+            }
             let joining = DictationTiming.now
-            if join { postedText = self.joined(entry.text) }
+            if join, let native = destination?.native { postedText = self.joined(entry.text, after: native.textBeforeSelection) }
             timing?.pasteJoinMS = Int(((DictationTiming.now - joining) * 1000).rounded())
-            let observation: (() -> (() -> Bool)?)? = Settings.current.trackEdits || replay ? {
-                if let focus = destination?.element { return EditWatcher.pasteObservation(for: postedText, at: focus) }
-                guard valid(), let focus = EditWatcher.focused() else { return nil }
-                return EditWatcher.pasteObservation(for: postedText, at: focus)
-            } : nil
-            Paster.paste(postedText, restore: Settings.current.restoreClipboard, destination: destination?.target,
-                         validating: { front in validating?() ?? (destination?.matchesCurrent(front: front) == true) },
-                         observe: observation, measure: { timing?.pasteDelivery = $0 }, report: report)
+            var usedClipboard = false
+            Paster.paste(postedText, restore: Settings.current.restoreClipboard, destination: destination, validating: {
+                valid() && (writeStarted || beforePosting?() != false)
+            }, confirmed: { value, caret in
+                outcome = .confirmed(value: value, caret: caret)
+                guard self.previousSentence.round == owner, Settings.current.canReferencePreviousSentence,
+                      let target = SentenceTarget.capture(destination), self.previousSentence.target == target else { return }
+                self.previousSentence.observed(owner, text: entry.text,
+                    position: SentencePosition(target: target, value: value, caret: caret), now: DictationTiming.now)
+            }, measure: { deliveryTiming in
+                usedClipboard = deliveryTiming.viaClipboard
+                timing?.pasteDelivery = deliveryTiming
+            }, report: report)
+            if !usedClipboard, destination?.native != nil {
+                finishOrder(outcome)
+            }
         }, measure: { timing?.pasteFocus = $0 }, report: { [weak self] status in
             guard let self else { return }
-            if status.needsRecovery {
+            let host = destination?.target.editorHost ?? (destination?.target.isRustDesk == true ? "rustdesk" : "other")
+            let stage: String
+            if let reason = status.recoveryReason { stage = reason }
+            else {
+                switch status {
+                case .posted: stage = "posted"
+                case .observed: stage = "observed"
+                case .queued: stage = "queued"
+                case .syncing: stage = "syncing"
+                case .clipboardRestoreFailed: stage = "clipboard_restore_failed"
+                default: stage = "waiting"
+                }
+            }
+            Log.w("TEXT_DELIVERY source=\(source.rawValue) host=\(host) stage=\(stage)")
+            if self.previousSentence.round == owner, status == .waitingForFocus || status.needsRecovery {
+                self.previousSentence.clear()
+            }
+            if let reason = status.recoveryReason {
+                finishOrder(.notSent)
+                if !replay, timing != nil { History.markDelivery(entry.id, .notSent) }
+                else if savedPending { History.markDelivery(entry.id, entry.delivery) }
                 if self.feedbackOwner == owner { self.menuBar?.preferredRecovery = entry.id }
-                if !replay { History.markPasteRecovery(entry.id, needed: true) }
-                let reason = status == .targetChanged ? "target_changed" : status == .clipboardChanged ? "clipboard_changed" : "paste_failed"
                 timing?.report(reason, console: replay)
                 if replay { exit(3) }
             } else if status == .posted {
-                if !replay { History.markPasteRecovery(entry.id, needed: false) }
+                writeStarted = true
+                outcome = .unconfirmed
+                if destination?.native == nil || timing?.pasteDelivery?.viaClipboard == true {
+                    finishOrder(.unconfirmed)
+                }
+                self.previousSentence.posted(owner)
+                if !replay { History.markDelivery(entry.id, .unconfirmed) }
                 timing?.report("posted", console: replay)
                 self.lastPostedText = postedText
                 if replay {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { NSApp.terminate(nil) }
-                } else if let recognized, self.feedbackOwner == owner {
-                    if Settings.current.trackEdits, destination?.target.isRustDesk == false,
-                       let focus = destination?.element {
+                }
+            } else if status == .observed {
+                finishOrder(outcome)
+                if !replay { History.markDelivery(entry.id, .confirmed) }
+                timing?.report("observed", console: replay)
+                self.lastPostedText = postedText
+                if !replay, let recognized, self.feedbackOwner == owner {
+                    if Settings.current.trackEdits, let focus = destination?.element {
                         self.edits.start(.init(recognized: recognized, typed: postedText, app: entry.app,
                                                audio: entry.audio, seconds: entry.seconds), at: focus)
                     }
                     self.onboarding.heard(entry.text)
                 }
-            } else if status == .observed {
-                timing?.report("observed", console: replay)
             }
 
             guard !replay else { return }
@@ -896,9 +1016,9 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
 
     /// 光标紧跟在上一句后面、上一句末尾没标点（短句去了句号，或者识别就没给），这一句开头补个逗号，免得两句粘成一句。
     /// 光标前面不是上一句（手打的、换了输入框、读不到）就不补
-    private func joined(_ text: String) -> String {
+    private func joined(_ text: String, after before: String) -> String {
         guard Settings.current.commaBetween, !lastPostedText.isEmpty, let first = text.first, first.isLetter || first.isNumber,
-              let before = EditWatcher.textBeforeCaret(), before.hasSuffix(lastPostedText),
+              before.hasSuffix(lastPostedText),
               let prev = before.last, prev.isLetter || prev.isNumber else { return text }
         let sep = prev.isASCII && first.isASCII ? " " : "，"
         Log.w("上一句末尾没标点，开头补「\(sep)」")
@@ -909,9 +1029,11 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
 
     private func setupMenuBar() {
         let m = MenuBar()
+        m.anchorForRetype = { [weak self] in self?.anchored($0) }
         m.onPause = { [weak self] in
             guard let self else { return }
             self.hotkey.paused.toggle()
+            if self.hotkey.paused { self.previousSentence.clear() }
             Log.w(self.hotkey.paused ? "暂停语音输入" : "恢复语音输入")
             if self.hotkey.paused, self.phase != .idle { self.cancelRecording("暂停") }
             self.refreshStatus()
@@ -919,7 +1041,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         m.onReconnect = { [weak self] in self?.connect() }
         m.onSettings = { [weak self] in self?.settingsWindow.show() }
         m.retypeIsCurrent = { [weak self] entry in
-            guard let self, self.phase == .idle, !self.pasteFlow.contains(entry.id) else { return { false } }
+            guard let self, self.phase == .idle, !self.deliveryOrder.contains(entry.id), !self.pasteFlow.contains(entry.id) else { return { false } }
             let owner = UUID()
             self.feedbackOwner = owner
             return { [weak self] in
@@ -928,15 +1050,14 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             }
         }
         m.onRetype = { [weak self] entry, valid, destination in
-            guard let self, self.phase == .idle, !self.pasteFlow.contains(entry.id) else { return }
+            guard let self, self.phase == .idle, !self.deliveryOrder.contains(entry.id), !self.pasteFlow.contains(entry.id) else { return }
             let owner = UUID()
             self.feedbackOwner = owner
-            self.type(entry, from: destination, owner: owner, join: true, validating: valid)
+            self.type(entry, from: destination, owner: owner, source: .menu, validating: valid)
         }
         m.onRetypeCancelled = { [weak self] entry in
-            guard let self, self.phase == .idle, !self.pasteFlow.contains(entry.id) else { return }
+            guard let self, self.phase == .idle, !self.deliveryOrder.contains(entry.id), !self.pasteFlow.contains(entry.id) else { return }
             self.menuBar?.preferredRecovery = entry.id
-            History.markPasteRecovery(entry.id, needed: true)
             self.feedbackOwner = UUID()
             self.capsule.updatePasteFeedback(.targetChanged, isCurrent: true)
             self.refreshStatus()
@@ -1045,7 +1166,8 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
                 }
                 frontDestination = destination
             }
-            beginTiming(pressed: DictationTiming.now)
+            let down = DictationTiming.now
+            beginSentence(beginTiming(pressed: down), pressed: down)
             startTime = Date().timeIntervalSince1970
             recordingConnectionLost = false
             let began = Date()

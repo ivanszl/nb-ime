@@ -163,6 +163,7 @@ def replay_summary(rows):
         "n": len(rows), "outcomes": outcomes, "preview_on": len(preview_rows), "without_draft": without_draft,
         "native_exact": sum(row["timing"].get("native_match", False) for row in rows),
         "press_to_voice": series("pressed_ms", "voice_ms"), "voice_to_draft": series("voice_ms", "draft_ms"),
+        "release_to_final": series("released_ms", "polished_ms"),
         "release_to_asr": series("released_ms", "asr_ms"), "asr_to_final": series("asr_ms", "polished_ms"),
         "release_to_post": series("released_ms", "posted_ms"), "release_to_observed": series("released_ms", "observed_ms"),
         "quality": quality,

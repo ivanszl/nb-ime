@@ -1,4 +1,4 @@
-// swiftc -swift-version 5 Sources/InputContext.swift Tests/InputContextTests.swift -o /tmp/nbime-context-tests
+// swiftc -swift-version 5 $(rg --files Sources -g '*.swift' | rg -v '/main.swift$') Tests/InputContextTests.swift -o /tmp/nbime-context-tests
 import Foundation
 
 @main enum InputContextTests {

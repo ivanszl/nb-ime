@@ -20,10 +20,11 @@ final class Capsule {
             switch status {
             case .waitingForFocus: return .note("text.cursor", "等你回到输入框…")
             case .queued, .syncing, .posted, .observed: return nil
-            case .targetChanged: return .note("exclamationmark.triangle", "焦点已变 · 菜单栏可复制")
-            case .clipboardChanged: return .note("exclamationmark.triangle", "剪贴板已变 · 菜单栏可复制")
-            case .failed: return .note("exclamationmark.triangle", "未能发送 · 菜单栏可复制")
-            case .clipboardRestoreFailed: return .note("exclamationmark.triangle", "剪贴板未能恢复")
+            case .targetChanged: return .note("exclamationmark.triangle", "输入位置已变 · 菜单栏可复制")
+            case .clipboardChanged: return .note("doc.on.clipboard", "剪贴板已更新 · 菜单栏可复制")
+            case .unsupported: return .note("doc.on.clipboard", "未自动输入 · 从菜单栏复制本句")
+            case .failed: return .note("exclamationmark.triangle", "无法自动粘贴 · 菜单栏可复制")
+            case .clipboardRestoreFailed: return .note("doc.on.clipboard", "已输入 · 原剪贴板未能恢复")
             }
         }
     }
@@ -275,7 +276,7 @@ final class Capsule {
 
     func updatePasteFeedback(_ status: PasteStatus, isCurrent: Bool, canShowNotice: Bool = true) {
         guard isCurrent else { return }
-        if status == .posted || (!canShowNotice && (status.needsRecovery || status == .clipboardRestoreFailed)) {
+        if status == .posted || (!canShowNotice && status.needsRecovery) {
             if view.mode == .thinking || view.mode == Mode.pasteNotice(.waitingForFocus) { hide() }
         } else if canShowNotice, let notice = Mode.pasteNotice(status) {
             show(notice, for: status == .waitingForFocus ? AppController.focusWait + 0.5 : 3)
@@ -896,7 +897,8 @@ final class CapsuleView: NSView {
         }
     }
 
-    func reset() {
+    func reset(to mode: Capsule.Mode? = nil) {
+        if let mode { self.mode = mode }
         start = Date()
         frame_ = 0
         heard = false

@@ -1,4 +1,4 @@
-// 生产重新输入协调器 + 生产粘贴队列；独立剪贴板、虚拟时钟、内存按键，不向远端发字。
+// 生产重新输入协调器 + 生产菜单的显式恢复；独立剪贴板、虚拟时钟，不向远端发字。
 // swiftc -swift-version 5 $(rg --files Sources -g '*.swift' | rg -v '/main.swift$') Tests/PasteClock.swift Tests/RetypeTests.swift -o /tmp/nbime-retype-tests
 import Cocoa
 
@@ -18,15 +18,12 @@ import Cocoa
     final class Harness {
         let clock = PasteClock(), pb = NSPasteboard.withUniqueName()
         var current: RetypeFocus.Observation? = RetypeTests.frame()
-        var regular: [String] = [], remote: [String] = [], pasted: [String] = [], logs: [String] = []
+        var regular: [String] = [], remote: [String] = []
         var cancelled = 0, observations = 0
         lazy var action = RetypeAction(observe: { [unowned self] _ in observations += 1; return current }, later: clock.later)
-        lazy var delivery = PasteDelivery(pasteboard: pb, target: { [unowned self] in current?.target }, post: { [unowned self] event in
-            if event.getIntegerValueField(.keyboardEventKeycode) == 9 && event.type == .keyDown { pasted.append(pb.string(forType: .string) ?? "") }
-        }, later: clock.later, log: { [unowned self] in logs.append($0) })
         func send(_ text: String) {
             action.send(text, regular: { [unowned self] in regular.append($0) }, remote: { [unowned self] text, valid in
-                remote.append(text); delivery.paste(text, restore: true, validating: valid)
+                if valid() { remote.append(text) }
             }, cancelled: { [unowned self] in cancelled += 1 })
         }
         func copy(_ text: String) { pb.clearContents(); pb.setString(text, forType: .string) }
@@ -47,33 +44,15 @@ import Cocoa
             let h = Harness(); h.copy("旧剪贴板"); h.action.prepare(); h.send("重新输入🙂")
             h.clock.advance(0.149); check(h.remote.isEmpty, "菜单关闭等待仍保留")
             h.clock.advance(0.001); check(h.remote == ["重新输入🙂"] && h.regular.isEmpty, "0.15秒后直接进入原粘贴队列，不等四秒")
-            h.clock.advance(0.699); check(h.pasted.isEmpty, "RustDesk原0.7秒同步等待未缩短")
-            h.clock.advance(0.001); check(h.pasted == ["重新输入🙂"], "约0.85秒发送一次粘贴")
-            h.clock.advance(2); check(h.pb.string(forType: .string) == "旧剪贴板", "原剪贴板恢复机制保留")
+            h.clock.advance(3)
+            check(h.pb.string(forType: .string) == "旧剪贴板", "识别出远程画布不改变剪贴板")
             h.send("不用旧快照"); h.clock.advance(0.15); check(h.regular == ["不用旧快照"], "快照用过即清，不跨菜单复用")
         }
         for next in changed {
             let h = Harness(); h.copy("原文"); h.action.prepare(); h.send("不要误粘"); h.current = next
             h.clock.advance(10)
-            check(h.cancelled == 1 && h.pasted.isEmpty && h.regular.isEmpty, "菜单关闭期间变更目标直接取消，不回退粘进新应用")
+            check(h.cancelled == 1 && h.remote.isEmpty && h.regular.isEmpty, "菜单关闭期间变更目标直接取消，不回退粘进新应用")
             check(h.pb.string(forType: .string) == "原文", "取消不写剪贴板")
-        }
-        do {
-            let h = Harness(); h.copy("旧内容"); h.action.prepare(); h.send("延迟发送前核对")
-            h.clock.advance(0.15); h.current = frame(element: 101); h.clock.advance(10)
-            check(h.remote.count == 1 && h.pasted.isEmpty, "同步等待期间同一会话换焦点也取消按键")
-            check(h.pb.string(forType: .string) == "旧内容", "取消后仍按原规则恢复剪贴板")
-        }
-        do {
-            let h = Harness(); h.copy("旧内容"); h.action.prepare(); h.send("不能覆盖用户复制")
-            h.clock.advance(0.15); h.copy("用户新复制"); h.clock.advance(10)
-            check(h.pasted.isEmpty && h.pb.string(forType: .string) == "用户新复制", "同步期间新复制不被覆盖或误粘")
-        }
-        do {
-            let h = Harness(); h.copy("原来内容"); h.delivery.paste("前一句", restore: true); h.action.prepare(); h.send("排队的重输")
-            h.clock.advance(0.15); h.clock.advance(0.55); h.current = frame(element: 101); h.clock.advance(10)
-            check(h.pasted == ["前一句"], "排队期间焦点变化，旧重输不写下一句也不抢点按")
-            check(h.pb.string(forType: .string) == "原来内容", "拒绝排队重输后保留原剪贴板")
         }
         for observation in unsuitable {
             let h = Harness(); h.current = observation; h.action.prepare(); h.send("原判断")
@@ -81,38 +60,123 @@ import Cocoa
             check(h.regular == ["原判断"] && h.remote.isEmpty && h.cancelled == 0, "不适用场景继续使用原焦点判断")
         }
         do {
+            let waiting = HistoryEntry(text: "排队的原句", date: Date(), seconds: 0, app: "fixture", delivery: .waiting)
+            let menu = MenuBar(recentEntries: { [waiting] }, hotkeys: { [] }, editedCount: { 0 },
+                               retypeAction: RetypeAction(observe: { _ in nil }), captureDestination: { nil })
+            menu.menuNeedsUpdate(menu.menu)
+            let row = menu.menu.items.first { $0.toolTip == waiting.text }
+            let recent = menu.menu.item(withTitle: "最近识别")?.submenu?.items.first
+            check(row?.isEnabled == false && recent?.isEnabled == false && row?.accessibilityLabel()?.contains("等待输入") == true,
+                  "等待输入时两个菜单入口均禁止提前取回，读屏说明原因")
+        }
+        for status in [HistoryDelivery.legacy, .notSent, .pending, .unconfirmed, .confirmed] {
             let h = Harness()
-            let text = "菜单重输测试"
-            let menu = MenuBar(recentEntries: { [HistoryEntry(text: text,date: Date(),seconds: 0,app: "test")] }, hotkeys: { [] }, editedCount: { 0 }, retypeAction: h.action)
-            let native = menu.menu
-            menu.onRetype = { entry, valid, _ in
-                if let valid { h.delivery.paste(entry.text,restore: true,validating: valid) } else { h.regular.append(entry.text) }
-            }
-            menu.menuNeedsUpdate(native); menu.menuWillOpen(native)
-            h.current = frame(role: "AXMenu"); menu.menuNeedsUpdate(native)
-            check(h.observations == 1, "跟踪菜单时刷新不把菜单自身保存为原焦点")
-            h.current = original
-            let index = native.items.firstIndex { $0.title.contains(text) }
-            check(index != nil, "原生菜单包含重新输入项")
-            if let index { native.performActionForItem(at: index) }
-            h.clock.advance(0.85)
-            check(h.pasted == [text] && h.regular.isEmpty, "从生产菜单项打开并使用原焦点")
-            menu.menuDidClose(native);let before = h.observations;menu.menuNeedsUpdate(native)
-            check(h.observations == before + 1, "下次打开菜单重新获取焦点")
+            let entry = HistoryEntry(text: "菜单取回 🧪\n尾行", date: Date(), seconds: 0, app: "fixture", delivery: status)
+            var copied: [String] = [], retried = 0
+            let menu = MenuBar(recentEntries: { [entry] }, hotkeys: { [] }, editedCount: { 0 },
+                               retypeAction: h.action, captureDestination: { nil }, copy: { copied.append($0) })
+            menu.onRetype = { _, _, _ in retried += 1 }
+            menu.menuNeedsUpdate(menu.menu); menu.menuWillOpen(menu.menu)
+            menu.menuNeedsUpdate(menu.menu)
+            check(h.observations == 1, "跟踪菜单时刷新不覆盖打开前的焦点")
+            let rows = menu.menu.items.filter { $0.title.contains("菜单取回") }
+            check(rows.count == 1 && (rows[0].accessibilityLabel()?.contains("复制") == true), "无法验证编辑器时首层提供一次显式复制")
+            if let row = rows.first { menu.menu.performActionForItem(at: menu.menu.index(of: row)) }
+            check(copied == [entry.text] && retried == 0, "复制条目保留换行与 Unicode，不调用重新投递")
+            menu.menuDidClose(menu.menu)
         }
         do {
-            let failed = HistoryEntry(text: "没有发送的原句", date: Date(), seconds: 0, app: "fixture", needsPasteRecovery: true)
-            let other = HistoryEntry(text: "迟到的另一次失败", date: Date(), seconds: 0, app: "fixture", needsPasteRecovery: true)
+            let h = Harness()
+            h.current = nil
+            let originalTarget = PasteTarget(pid: 7, bundleID: "fixture.local")
+            let native = NativeTextDelivery(read: {
+                NativeTextDelivery.State(value: "", selection: NSRange(location: 0, length: 0))
+            }, replaceSelection: { _ in })
+            let destination = PasteFocus(target: originalTarget, element: nil, remote: nil, native: native)
+            for state in [HistoryDelivery.confirmed, .unconfirmed, .pending] {
+                var copied: [String] = [], attempts: [PasteTarget] = []
+                let entry = HistoryEntry(text: "原生菜单测试", date: Date(), seconds: 0, app: "fixture", delivery: state)
+                let menu = MenuBar(recentEntries: { [entry] }, hotkeys: { [] }, editedCount: { 0 }, retypeAction: h.action,
+                                   captureDestination: { destination }, copy: { copied.append($0) })
+                menu.onRetype = { retried, _, focus in
+                    if retried.id == entry.id, let focus { attempts.append(focus.target) }
+                }
+                menu.menuNeedsUpdate(menu.menu)
+                let row = menu.menu.items.first { $0.title.contains(entry.text) }
+                check(row != nil, "可编辑宿主有明确的菜单动作")
+                if let row { menu.menu.performActionForItem(at: menu.menu.index(of: row)) }
+                h.clock.advance(0.2)
+                if state == .confirmed {
+                    check(attempts == [originalTarget] && copied.isEmpty, "有可编辑锚时显式重新输入沿用菜单打开前的目的地")
+                } else {
+                    check(attempts.isEmpty && copied == [entry.text] && row?.accessibilityLabel()?.contains("未确认") == true,
+                          "已发未确认在原生宿主仍只允许复制，读屏能区分状态")
+                }
+            }
+        }
+        do {
+            let h = Harness()
+            let failed = HistoryEntry(text: "没有发送的原句", date: Date(), seconds: 0, app: "fixture", delivery: .notSent)
+            let other = HistoryEntry(text: "迟到的另一次失败", date: Date(), seconds: 0, app: "fixture", delivery: .notSent)
             let recent = (0..<6).map { HistoryEntry(text: "后续句子 \($0)", date: Date(), seconds: 0, app: "fixture") }
             var copied: [String] = []
             let menu = MenuBar(recentEntries: { recent + [other, failed] }, hotkeys: { [] }, editedCount: { 0 },
-                               copy: { copied.append($0) })
+                               retypeAction: h.action, captureDestination: { nil }, copy: { copied.append($0) })
             menu.preferredRecovery = failed.id
             menu.menuNeedsUpdate(menu.menu)
             let index = menu.menu.items.firstIndex { $0.title.contains(failed.text) }
             check(index != nil, "失败原句移出最近五条后仍有菜单恢复入口")
             if let index { menu.menu.performActionForItem(at: index) }
             check(copied == [failed.text], "恢复入口复制失败原句，不复制最新识别")
+        }
+        do {
+            let h = Harness()
+            h.current = nil
+            let failed = HistoryEntry(text: "原句\n中文 and English", date: Date(), seconds: 1, app: "fixture", delivery: .notSent)
+            let newer = HistoryEntry(text: "后来的一句", date: Date(), seconds: 1, app: "fixture", delivery: .confirmed)
+            var entries = [newer, failed]
+            let target = PasteTarget(pid: 7, bundleID: "fixture")
+            let native = NativeTextDelivery(read: {
+                NativeTextDelivery.State(value: "", selection: NSRange(location: 0, length: 0))
+            }, replaceSelection: { _ in })
+            var captures = 0, navigations = 0
+            var writes: [String] = [], copies: [String] = []
+            let menu = MenuBar(recentEntries: { entries }, editedCount: { 0 }, retypeAction: h.action,
+                               captureDestination: {
+                captures += 1
+                return PasteFocus(target: target, element: nil, remote: nil, native: native)
+            }, copy: { copies.append($0) })
+            menu.anchorForRetype = { original in
+                let captured = navigations
+                var snapshot = original
+                snapshot?.stillAtEditor = { navigations == captured }
+                return snapshot
+            }
+            menu.onRetype = { entry, _, focus in
+                if focus?.matchesCurrent(front: target) == true { writes.append(entry.text) }
+            }
+            func select(_ hint: String) {
+                menu.menuNeedsUpdate(menu.menu)
+                menu.menuWillOpen(menu.menu)
+                navigations += 1  // 菜单中的键盘/鼠标选择
+                entries = [newer] // 菜单跟踪期间后台状态更新
+                menu.update(.init())
+                menu.menuNeedsUpdate(menu.menu)
+                let row = menu.menu.items.first { $0.toolTip == failed.text && $0.accessibilityLabel()?.hasPrefix(hint) == true }
+                check(row != nil, "未发出的旧句可分别选重新输入和复制")
+                if let row { menu.menu.performActionForItem(at: menu.menu.index(of: row)) }
+                menu.menuDidClose(menu.menu)
+                entries = [newer, failed]
+            }
+            select("重新输入")
+            h.clock.advance(1)
+            select("复制")
+            h.clock.advance(1)
+            check(writes == [failed.text] && copies == [failed.text], "重新输入取旧句一次，显式复制独立")
+            select("重新输入")
+            navigations += 1  // 菜单关闭后用户切换会话，宿主复用同一输入框
+            h.clock.advance(1)
+            check(captures == 3 && writes == [failed.text], "每次开菜单只捕获一次，离开菜单后不能误投")
         }
         print("Retype: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }

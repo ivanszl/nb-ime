@@ -42,7 +42,7 @@ struct RetypeFocus {
         guard AXUIElementGetPid(focus, &pid) == .success, pid == target.pid else { return nil }
         guard let window = element(value(application, kAXFocusedWindowAttribute)),
               let owner = element(value(focus, kAXWindowAttribute)) else { return nil }
-        var blocked = (value(window, kAXModalAttribute) as? Bool) != false
+        var blocked = (value(window, kAXModalAttribute) as? Bool) == true
         if let children = value(window, kAXChildrenAttribute) as? [AXUIElement],
            children.contains(where: { EditWatcher.role($0) == "AXSheet" }) { blocked = true }
         var parent: AXUIElement? = focus

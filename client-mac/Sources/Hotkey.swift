@@ -29,6 +29,13 @@ final class Hotkey {
     private let remoteOption = RemoteOption()
     private let repeatTap: ShortTapRepeat
     private var repeatBlocked = false
+    private var inputGeneration: UInt64 = 0
+
+    /// 部分会话共用同一 AX 编辑器。只记可能改动编辑位置的操作代次，绝不记录键值。
+    func unchangedInput() -> () -> Bool {
+        let generation = inputGeneration
+        return { [weak self] in self?.inputGeneration == generation }
+    }
 
     init(codes: [UInt16], now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.codes = codes
@@ -85,6 +92,7 @@ final class Hotkey {
     ]
 
     static let mouseBase: UInt16 = 1000
+    static let textInputEventTag: Int64 = 0x4e425458
     static func isMouse(_ code: UInt16) -> Bool { code >= mouseBase }
 
     static func keyName(_ code: UInt16) -> String {
@@ -123,10 +131,18 @@ final class Hotkey {
 
     /// 与真实事件钩子共用入口；replay 从当前钩子之后继续传递，不再触发录音热键。
     func process(_ event: CGEvent, remote: () -> Bool, replay: (CGEvent) -> Void) -> Bool {
+        if event.getIntegerValueField(.eventSourceUserData) == Self.textInputEventTag,
+           event.getIntegerValueField(.eventSourceUnixProcessID) == Int64(getpid()) { return false }
         let type = event.type
         let code = type == .otherMouseDown || type == .otherMouseUp
             ? Self.mouseBase + UInt16(clamping: event.getIntegerValueField(.mouseEventButtonNumber))
             : UInt16(event.getIntegerValueField(.keyboardEventKeycode))
+        let shortcut = !event.flags.intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift]).isEmpty && held.isEmpty
+        if type == .leftMouseDown || type == .rightMouseDown ||
+            (type == .otherMouseDown && !codes.contains(code)) ||
+            (type == .keyDown && (!codes.contains(code) || shortcut) && !(code == 179 && codes.contains(63))) {
+            inputGeneration &+= 1
+        }
         let generic = CGEventFlags.maskCommand.rawValue | CGEventFlags.maskAlternate.rawValue
             | CGEventFlags.maskControl.rawValue | CGEventFlags.maskShift.rawValue
         let ownGeneric: UInt64
@@ -229,6 +245,7 @@ final class Hotkey {
     /// 按住的键里，实际已经松开的补一个松开
     func resync() {
         repeatTap.cancel()
+        inputGeneration &+= 1
         let src = CGEventSourceStateID.combinedSessionState
         let flags = CGEventSource.flagsState(src).rawValue
         remoteOption.resync(flags: flags, keyDown: { CGEventSource.keyState(src, key: $0) })

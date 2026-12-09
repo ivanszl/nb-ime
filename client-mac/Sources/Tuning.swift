@@ -25,43 +25,30 @@ enum Tuning {
             return false
         }
 
-        var lastTunedLabel: String {
-            guard let lastTuned else { return "还没和 Agent 迭代过" }
-            let f = DateFormatter()
-            f.dateFormat = "yyyy-MM-dd"
-            let dateStr = f.string(from: lastTuned)
-            guard let days = daysSinceLast else { return "上次迭代 \(dateStr)" }
-            if days <= 0 { return "今天刚迭代过（\(dateStr)）" }
-            return "上次迭代 \(dateStr)（\(days) 天前）"
-        }
-
         var headline: String {
             if isDue {
-                if edited >= 15 { return "攒了 \(edited) 处改字，建议和 Agent 迭代一轮" }
+                if edited >= 15 { return "已手动改过 \(edited) 句，建议和 Agent 迭代一轮" }
                 if let days = daysSinceLast, days >= 7, edited >= 5 { return "距上次迭代已 \(days) 天，适合让 Agent 复盘一轮" }
                 if lexicon.needsCleanup { return "词库有重复或失效条目，可让 Agent 一并整理" }
                 return "已积累足够样本，建议和 Agent 迭代一轮"
             }
             if inputs == 0 { return "等待新的使用样本" }
-            return "状态良好，持续记录中"
+            return "输入与改字记录"
         }
 
         var detail: String {
-            if inputs == 0 {
-                return "\(lastTunedLabel) · 日常使用会自动沉淀改字样本，攒够后再让 Agent 统一调优"
-            }
-            let rate = Int((Double(edited) / Double(max(1, inputs)) * 100).rounded())
-            return "\(lastTunedLabel) · 新增 \(inputs) 次输入、\(edited) 处手动改字（改字率 \(rate)%）"
+            let start = lastTuned.map { "自" + DateFormatter.localizedString(from: $0, dateStyle: .medium, timeStyle: .none) + "起" } ?? "自首条记录起"
+            return "\(start) · 可观察输入 \(inputs) 句，其中手动改过 \(edited) 句。"
         }
 
         /// 菜单栏右侧简洁提示
         var menuHint: String? {
             if isDue {
-                if edited > 0 { return "建议迭代 · \(edited) 处改字" }
+                if edited > 0 { return "建议迭代 · 改过 \(edited) 句" }
                 if lexicon.needsCleanup { return "建议迭代 · 整理词库" }
                 return "建议迭代"
             }
-            if edited > 0 { return "已攒 \(edited) 处改字" }
+            if edited > 0 { return "已改过 \(edited) 句" }
             return nil
         }
     }
@@ -113,10 +100,10 @@ enum Tuning {
         let st = status()
         let data = Settings.dir.path
         let when: String = {
-            guard let last = st.lastTuned else { return "还没调过，从头看（目前累计输入 \(st.inputs) 次，手动改过 \(st.edited) 次）。" }
+            guard let last = st.lastTuned else { return "还没调过，从头看（共记录可观察输入 \(st.inputs) 句，手动改过 \(st.edited) 句）。" }
             let f = DateFormatter()
             f.dateFormat = "yyyy-MM-dd"
-            return "上次调优是 \(f.string(from: last))，之后输入了 \(st.inputs) 次，其中 \(st.edited) 次我又手动改过。"
+            return "上次调优是 \(f.string(from: last))，之后记录了 \(st.inputs) 句可观察输入，其中 \(st.edited) 句我又手动改过。"
         }()
         var extras: [String] = []
         if !st.topSignals.isEmpty {

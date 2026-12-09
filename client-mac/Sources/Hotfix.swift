@@ -122,6 +122,13 @@ enum Hotfix {
         return a.plain == rule.plain
     }
 
+    static func sameHanReading(_ a: String, _ b: String) -> Bool {
+        a.count == b.count && zip(a, b).allSatisfy { x, y in
+            guard let lhs = sound(x), let rhs = sound(y), lhs.toned != nil else { return false }
+            return lhs == rhs
+        }
+    }
+
     /// 一个字怎么读；不是汉字也不是数字就是 nil
     private static func sound(_ c: Character) -> Sound? {
         if let d = digits[c] { return Sound(plain: d, toned: nil) }

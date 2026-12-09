@@ -5,18 +5,23 @@ struct PasteFocus {
     let target: PasteTarget
     let element: AXUIElement?
     let remote: RetypeFocus?
+    var native: NativeTextDestination? = nil
+    var stillAtEditor: (() -> Bool)? = nil
 
     static func capture(app: NSRunningApplication?, beforeMenu: Bool = false) -> PasteFocus? {
         guard let app else { return nil }
         let target = PasteTarget(app)
         let remote = target.isRustDesk ? RetypeFocus.capture(RetypeFocus.observe(beforeMenu: beforeMenu, target: target)) : nil
         let element = remote?.observed.element ?? (beforeMenu ? RecentRepeat.Context.focused(in: target.pid) : EditWatcher.focused())
-        return PasteFocus(target: target, element: Self.owned(element, by: target.pid), remote: remote)
+        let owned = Self.owned(element, by: target.pid)
+        return PasteFocus(target: target, element: owned, remote: remote, native: nil)
     }
 
     func matchesCurrent(front: PasteTarget? = PasteTarget.frontmost()) -> Bool {
-        guard front == target else { return false }
+        guard front == target, stillAtEditor?() != false else { return false }
         if let remote { return remote.matches(RetypeFocus.observe(target: target)) }
+        if target.isRustDesk { return true }
+        if native?.isCurrentFocus() == true { return true }
         let focus = EditWatcher.focused()
         if let focus, Self.owned(focus, by: target.pid) == nil { return false }
         if element != nil, !sameElement(focus) { return false }
@@ -26,7 +31,7 @@ struct PasteFocus {
     }
 
     func allows(_ focus: AXUIElement?, editable: Bool, role: String?) -> Bool {
-        if target.isRustDesk { return target.rustDeskSession != nil && editable && sameElement(focus) }
+        if target.isRustDesk { return true }
         if element == nil { return focus == nil || editable }
         guard sameElement(focus) else { return false }
         // 原焦点仍在时兼容自绘编辑器。能明确识别的按钮、窗口和菜单仍需等待。

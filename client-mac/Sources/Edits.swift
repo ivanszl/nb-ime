@@ -6,6 +6,7 @@
 // 记录在数据文件夹的 edits/edits.jsonl，一行一条；改过的那几条把录音另存一份到 edits/，不跟着「最近 20 段」被删。
 
 import Cocoa
+import Carbon.HIToolbox
 
 final class EditWatcher {
     struct Inserted {
@@ -70,7 +71,7 @@ final class EditWatcher {
     private func poll() {
         guard var w = watch else { return }
         // 焦点换了地方、超时、或者这段字找不到了，就按最后一次的记
-        guard let el = Self.focused(), CFEqual(el, w.element), Date().timeIntervalSince(w.started) < Self.maxSeconds,
+        guard let el = Self.focused(), CFEqual(el, w.element), !Self.isSecure(el), Date().timeIntervalSince(w.started) < Self.maxSeconds,
               let now = Self.field(el)?.segment(head: w.head, tail: w.tail, app: w.info.app, latest: w.latest) else {
             finish()
             return
@@ -106,31 +107,6 @@ final class EditWatcher {
         ["AXTextField", "AXTextArea", "AXComboBox"].contains(name ?? role(el)) || selection(el) != nil
     }
 
-    /// 只有读到同一个普通文本框的选区、替换前后值和预期光标位置，才显示「已输入」。
-    static func pasteObservation(for text: String, at el: AXUIElement) -> (() -> Bool)? {
-        guard let current = focused(), CFEqual(current, el), !isSecure(el),
-              let range = selection(el), let before = value(el) else { return nil }
-        let initial = before as NSString
-        guard initial.length <= 32_768, range.location <= initial.length,
-              range.length <= initial.length - range.location else { return nil }
-        let expected = initial.replacingCharacters(in: range, with: text)
-        let end = range.location + text.utf16.count
-        let afterRange = NSRange(location: end, length: 0)
-        guard !expected.utf16.elementsEqual(before.utf16) else { return nil }
-        return {
-            guard let current = focused(), CFEqual(current, el), !isSecure(current),
-                  selection(current) == afterRange, let after = value(current) else { return false }
-            return after.utf16.elementsEqual(expected.utf16)
-        }
-    }
-
-    /// 当前输入框里光标前面的字；读不到（应用不开辅助功能、密码框）返回 nil
-    static func textBeforeCaret() -> String? {
-        guard let el = focused(), !isSecure(el), let v = value(el), let caret = caret(el) else { return nil }
-        let s = v as NSString
-        return caret <= s.length ? s.substring(to: caret) : nil
-    }
-
     /// Electron 应用（Claude、Slack……）默认不开辅助功能树，焦点只读得到整个窗口；请它打开
     static func exposeTree(_ pid: pid_t) {
         AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), "AXManualAccessibility" as CFString, kCFBooleanTrue)
@@ -142,13 +118,21 @@ final class EditWatcher {
         return r as? String ?? "?"
     }
 
-    private static func isSecure(_ el: AXUIElement) -> Bool {
-        var sub: CFTypeRef?
-        AXUIElementCopyAttributeValue(el, kAXSubroleAttribute as CFString, &sub)
-        return sub as? String == kAXSecureTextFieldSubrole
+    static func isSecure(_ el: AXUIElement) -> Bool {
+        guard !IsSecureEventInputEnabled() else { return true }
+        func unsafe(_ key: String, allows: (CFTypeRef?) -> Bool) -> Bool {
+            var value: CFTypeRef?
+            switch AXUIElementCopyAttributeValue(el, key as CFString, &value) {
+            case .success: return !allows(value)
+            case .noValue, .attributeUnsupported: return false
+            default: return true
+            }
+        }
+        return unsafe(kAXSubroleAttribute) { ($0 as? String).map { $0 != kAXSecureTextFieldSubrole } == true }
+            || unsafe("AXProtectedContent") { $0 as? Bool == false }
     }
 
-    private static func value(_ el: AXUIElement) -> String? {
+    static func value(_ el: AXUIElement) -> String? {
         var v: CFTypeRef?
         guard AXUIElementCopyAttributeValue(el, kAXValueAttribute as CFString, &v) == .success else { return nil }
         return v as? String
@@ -168,7 +152,7 @@ final class EditWatcher {
         selection(el)?.location
     }
 
-    private static func selection(_ el: AXUIElement) -> NSRange? {
+    static func selection(_ el: AXUIElement) -> NSRange? {
         var r: CFTypeRef?
         guard AXUIElementCopyAttributeValue(el, kAXSelectedTextRangeAttribute as CFString, &r) == .success,
               let r, CFGetTypeID(r) == AXValueGetTypeID() else { return nil }

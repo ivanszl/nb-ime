@@ -483,11 +483,13 @@ final class GeneralPane: Pane {
         let providerAccessory = UI.hstack([polishDot, polishStatus, provider], spacing: 6)
         add(GroupView([
             UI.row("润色引擎", "本地 Q4 离线处理；Flash 经 ITX 调用 DeepSeek", providerAccessory, detailWidth: 265),
+            UI.row("参考上一句", "仅本地 Q4，可核验的「文本编辑」已存文稿或 ChatGPT 网页会话。短句仍直出。",
+                   UI.toggle(s.referencePreviousSentence) { Settings.current.referencePreviousSentence = $0 }, detailWidth: 280),
             UI.row("去口误力度", "清理重复、改口与语气词", clean, detailWidth: 280),
             UI.row("登录时自动启动", nil, loginSwitch),
         ]), after: 12)
 
-        add(UI.footnote("其余细节参数（标点、语言、尾音时长、剪贴板恢复、改字追踪等）默认启用并由 Agent 在迭代时统一调优，可在「服务 › 配置文件」查看。", width: SettingsWindow.inner - 4), after: 0)
+        add(UI.footnote("其余细节参数（标点、语言、尾音时长、改字追踪等）默认启用并由 Agent 在迭代时统一调优，可在「服务 › 配置文件」查看。", width: SettingsWindow.inner - 4), after: 0)
     }
 
     override func viewWillAppear() {
@@ -673,6 +675,7 @@ private final class HistoryCell: NSTableCellView {
 
     init(_ e: HistoryEntry, width: CGFloat) {
         var bs = [UI.button(e.needsPasteRecovery ? "复制未发送结果" : "复制") { Paster.copy(e.text) }]
+        bs[0].isEnabled = e.delivery != .waiting
         if let name = e.audio, FileManager.default.fileExists(atPath: Recordings.url(name).path) {
             bs.insert(UI.button("回听") {
                 let stopOnly = Self.player?.name == name && Self.player?.sound.isPlaying == true
@@ -688,6 +691,7 @@ private final class HistoryCell: NSTableCellView {
         let text = UI.wrapping(e.text, size: 13, color: UI.titleInk, width: width - 160)
         text.isSelectable = true
         var meta = History.when(e.date) + " · " + String(format: "%.1f 秒", e.seconds)
+        if let status = e.delivery.description { meta += " · " + status }
         if !e.app.isEmpty { meta += " · " + e.app }
         var lines: [NSView] = [text]
         if let edited = e.edited {
@@ -801,9 +805,11 @@ final class ServicePane: Pane {
         let icon = NSImageView(image: NSApp.applicationIconImage)
         icon.widthAnchor.constraint(equalToConstant: 34).isActive = true
         icon.heightAnchor.constraint(equalToConstant: 34).isActive = true
-        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2"
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "0.2"
+        let build = (info?["CFBundleVersion"] as? String).map { "（build " + $0 + "）" } ?? ""
         let meta = UI.vstack([
-            UI.label("NB 输入法 \(v)", size: 13, weight: .semibold, color: UI.titleInk),
+            UI.label("NB 输入法 \(version)\(build)", size: 13, weight: .semibold, color: UI.titleInk),
             UI.label("Newbase Lab · CapsWriter 2.6 · 隐私本地流转", size: 11.5, color: UI.mutedInk),
         ], spacing: 2)
         let aboutGap = NSView()

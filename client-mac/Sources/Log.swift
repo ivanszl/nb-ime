@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 enum Log {
@@ -14,12 +15,12 @@ enum Log {
         lock.lock(); defer { lock.unlock() }
         let line = "\(fmt.string(from: Date())) \(s)\n"
         let data = Data(line.utf8)
-        if let h = try? FileHandle(forWritingTo: url) {
-            h.seekToEndOfFile()
-            h.write(data)
+        // 父进程与录音子进程可同时记一行，由内核在写入时定位文件末尾。
+        let fd = open(url.path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0o600)
+        if fd >= 0 {
+            let h = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            try? h.write(contentsOf: data)
             try? h.close()
-        } else {
-            try? data.write(to: url)
         }
         if isatty(2) != 0 { FileHandle.standardError.write(data) }
     }

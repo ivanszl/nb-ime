@@ -131,7 +131,7 @@ The Mac client handles audio capture, floating preview, post-processing guardrai
 | Streaming & encoder cache | [`AppController.swift`](client-mac/Sources/AppController.swift) · [`encoder_cache.py`](server/encoder_cache.py) | Single audio upload shared between live preview and final pass; 128-window LRU mel cache reuses encoded preview windows bit-identically on finalization |
 | Context & auto-learning | [`InputContext.swift`](client-mac/Sources/InputContext.swift) · [`WordsPane.swift`](client-mac/Sources/WordsPane.swift) · [`EditLearner.swift`](client-mac/Sources/EditLearner.swift) | Async active-app/window/caret capture for dynamic hotwords & cache-friendly scene prompts; mines recurring edits (≥ 2×) from `edits.jsonl` into one-click lexicon suggestions |
 | Deterministic guards | [`Replace.swift`](client-mac/Sources/Replace.swift) · [`Hotfix.swift`](client-mac/Sources/Hotfix.swift) · [`HotwordEcho.swift`](client-mac/Sources/HotwordEcho.swift) · [`Spelling.swift`](client-mac/Sources/Spelling.swift) · [`Polish.swift`](client-mac/Sources/Polish.swift) | Longest-first exact rules, tone-aware homophone fix, hotword-echo retry guard, clean short-sentence fast path, and mechanical post-polish verification |
-| Focus-safe & remote paste | [`Paster.swift`](client-mac/Sources/Paster.swift) · [`RetypeFocus.swift`](client-mac/Sources/RetypeFocus.swift) · [`Edits.swift`](client-mac/Sources/Edits.swift) | Checks text-field focus before ⌘V (waits up to 4 s), RustDesk platform key mapping, clipboard restoration, and post-paste Accessibility edit logging (with `AXManualAccessibility` for Electron) |
+| Text delivery and recovery | [NativeTextDelivery.swift](client-mac/Sources/NativeTextDelivery.swift) · [History.swift](client-mac/Sources/History.swift) | ClawChat and Codex receive a targeted system text event. Other supported local fields use direct selection replacement. Automatic input preserves the clipboard. Unsent results can be retyped in a supported editor. History offers a copy action when the outcome is uncertain. |
 
 </details>
 
@@ -171,8 +171,8 @@ Installs `~/Applications/NB 输入法.app` and launches it (`--no-run` builds wi
 **Debug & benchmark commands**
 
 ```bash
-# Verify mic capture, sleep/wake recovery, and device switching
-NBIME --mic-test
+# Count captured frames over 20 rounds. Change the device or sleep/wake the test Mac between rounds.
+NBIME --mic-test --rounds 20
 
 # Replay an audio file at real-time pace with or without live preview
 NBIME --test-file clip.wav --preview on

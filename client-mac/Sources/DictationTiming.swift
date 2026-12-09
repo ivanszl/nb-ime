@@ -3,6 +3,7 @@ import Foundation
 /// 只记录同一轮的相对时间和状态。重连重认仍沿用起始轮次。
 final class DictationTiming {
     let id: UUID
+    let date = Date()
     private let pressed: TimeInterval
     private let previewEnabled: Bool
     private(set) var voice: TimeInterval?
@@ -13,6 +14,7 @@ final class DictationTiming {
     private var posted: TimeInterval?
     var pasteFocus: PasteFlow.FocusTiming?
     var pasteDelivery: PasteDelivery.Timing?
+    var remoteDestination = false
     var pasteJoinMS: Int?
     var pasteSubmitted: TimeInterval?
 
@@ -45,15 +47,17 @@ final class DictationTiming {
 
     private func pasteFields() -> String {
         guard let focus = pasteFocus else { return "" }
-        let delivery = pasteDelivery
-        let host = delivery.map { $0.remote ? "rustdesk" : "local" } ?? "-"
+        let host = remoteDestination ? "rustdesk" : "local"
         var fields = " paste_submit_ms=\(ms(pasteSubmitted)) paste_host=\(host)"
         fields += " focus_ms=\(focus.elapsedMS) focus_check_ms=\(focus.checkMS) focus_checks=\(focus.checks)"
-        fields += " join_ms=\(field(pasteJoinMS)) queue_ms=\(field(delivery?.queueMS))"
-        fields += " target_initial_ms=\(field(delivery?.initialTargetMS)) clipboard_ms=\(field(delivery?.clipboardMS))"
-        fields += " sync_wait_ms=\(field(delivery?.syncWaitMS)) observe_setup_ms=\(field(delivery?.observationSetupMS))"
-        fields += " target_final_ms=\(field(delivery?.finalTargetMS)) clipboard_verify_ms=\(field(delivery?.clipboardVerifyMS))"
-        fields += " key_post_ms=\(field(delivery?.keyPostMS))"
+        fields += " join_ms=\(field(pasteJoinMS))"
+        if let delivery = pasteDelivery {
+            fields += " via=\(delivery.viaClipboard ? "clipboard" : "native")"
+            if delivery.viaClipboard {
+                fields += " queue_ms=\(delivery.queueMS) clip_ms=\(field(delivery.clipboardMS))"
+                fields += " sync_ms=\(field(delivery.syncWaitMS)) key_ms=\(field(delivery.keyPostMS))"
+            }
+        }
         return fields
     }
 

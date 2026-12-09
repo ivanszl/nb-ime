@@ -117,7 +117,8 @@ final class WordsPane: Pane, NSTextFieldDelegate {
         top.alignment = .top
 
         signalLabel.isHidden = true
-        let content = UI.vstack([top, signalLabel], spacing: 8)
+        let scope = UI.label("仅计入已开启改字记录、且能在输入框中核对的句子。", size: 11.5, color: .secondaryLabelColor)
+        let content = UI.vstack([top, scope, signalLabel], spacing: 8)
         content.edgeInsets = NSEdgeInsets(top: 14, left: 16, bottom: 14, right: 16)
         content.translatesAutoresizingMaskIntoConstraints = false
         heroCard.addSubview(content)

@@ -6,6 +6,32 @@ extension Notification.Name {
     static let historyChanged = Notification.Name("NBHistoryChanged")
 }
 
+enum HistoryDelivery: String {
+    case legacy, waiting, notSent, pending, unconfirmed, confirmed
+
+    var canRetype: Bool { self != .waiting && self != .unconfirmed && self != .pending }
+
+    var copyHint: String? {
+        switch self {
+        case .waiting: return "等待输入"
+        case .notSent: return "复制未发送结果"
+        case .pending, .unconfirmed: return "结果未确认 · 复制"
+        default: return nil
+        }
+    }
+
+    var description: String? {
+        switch self {
+        case .waiting: return "等待输入"
+        case .notSent: return "未发送"
+        case .pending: return "投递结果未知"
+        case .unconfirmed: return "已发出，结果未确认"
+        case .confirmed: return "已确认输入"
+        case .legacy: return nil
+        }
+    }
+}
+
 struct HistoryEntry {
     var id = UUID()
     var text: String
@@ -14,7 +40,8 @@ struct HistoryEntry {
     var app: String
     var audio: String? = nil
     var edited: String? = nil      // 输入后在输入框里被改成了什么（没改、没读到都是 nil），见 Edits.swift
-    var needsPasteRecovery = false
+    var delivery: HistoryDelivery = .legacy
+    var needsPasteRecovery: Bool { delivery == .notSent }
 }
 
 enum History {
@@ -32,10 +59,13 @@ enum History {
               let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
         return arr.compactMap { j in
             guard let text = j["text"] as? String, let t = j["time"] as? Double else { return nil }
+            var delivery = (j["delivery"] as? String).flatMap(HistoryDelivery.init(rawValue:))
+                ?? (j["needsPasteRecovery"] as? Bool == true ? .notSent : .legacy)
+            if delivery == .waiting { delivery = .notSent }  // 等待中的轮次还没有调用宿主。
             return HistoryEntry(id: (j["id"] as? String).flatMap(UUID.init(uuidString:)) ?? UUID(),
                                 text: text, date: Date(timeIntervalSince1970: t),
                                 seconds: j["seconds"] as? Double ?? 0, app: j["app"] as? String ?? "", audio: j["audio"] as? String,
-                                edited: j["edited"] as? String, needsPasteRecovery: j["needsPasteRecovery"] as? Bool ?? false)
+                                edited: j["edited"] as? String, delivery: delivery)
         }
     }
 
@@ -73,6 +103,7 @@ enum History {
         let arr: [[String: Any]] = items.map {
             var j: [String: Any] = ["text": $0.text, "time": $0.date.timeIntervalSince1970, "seconds": $0.seconds, "app": $0.app]
             j["id"] = $0.id.uuidString
+            if $0.delivery != .legacy { j["delivery"] = $0.delivery.rawValue }
             if $0.needsPasteRecovery { j["needsPasteRecovery"] = true }
             j["audio"] = $0.audio
             j["edited"] = $0.edited
@@ -84,14 +115,19 @@ enum History {
     }
 
     static func add(_ e: HistoryEntry) {
-        items.insert(e, at: 0)
+        let index = items.firstIndex { $0.date <= e.date } ?? items.endIndex
+        items.insert(e, at: index)
         if items.count > limit { items.removeLast(items.count - limit) }
         save()
     }
 
-    static func markPasteRecovery(_ id: UUID, needed: Bool) {
-        guard let index = items.firstIndex(where: { $0.id == id }), items[index].needsPasteRecovery != needed else { return }
-        items[index].needsPasteRecovery = needed
+    static func canRetype(_ entry: HistoryEntry) -> Bool {
+        entry.delivery.canRetype && items.first(where: { $0.id == entry.id })?.delivery == entry.delivery
+    }
+
+    static func markDelivery(_ id: UUID, _ delivery: HistoryDelivery) {
+        guard let index = items.firstIndex(where: { $0.id == id }), items[index].delivery != delivery else { return }
+        items[index].delivery = delivery
         save()
     }
 

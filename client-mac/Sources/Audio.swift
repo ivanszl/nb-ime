@@ -65,7 +65,7 @@ final class Recorder {
         observers.append(notifications.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: nil) { [weak self] n in
             deliver { [weak self] in
                 guard let self, let engine = self.engine, n.object as AnyObject? === engine.notificationObject else { return }
-                if !engine.isRunning || engine.format != self.builtFormat { self.engineDevice = nil }
+                if !self.running || !engine.isRunning || engine.format != self.builtFormat { self.engineDevice = nil }
             }
         })
         observers.append(notifications.addObserver(forName: .inputDevicesChanged, object: nil, queue: nil) { [weak self] _ in
@@ -80,13 +80,6 @@ final class Recorder {
         for observer in observers { notifications.removeObserver(observer) }
         if let wakeObserver { workspaceNotifications.removeObserver(wakeObserver) }
         engine?.stop()
-    }
-
-    /// 启动时和设备变化时先建好引擎，免得第一次按热键时才等待硬件。
-    func prepare() throws {
-        guard !running else { return }
-        guard let dev = currentDevice(preferredUID) else { throw Self.error("没有能录音的设备") }
-        try prepare(dev)
     }
 
     private func prepare(_ dev: InputDevice) throws {
@@ -160,6 +153,7 @@ final class Recorder {
             try engine.start(mayOpen: mayOpen) { [weak self] samples in
                 deliver { [weak self] in self?.receive(samples, token: token) }
             }
+            guard mayOpen() else { throw CancellationError() }
             running = true
             recoveryAllowed = true
             watch(token)
@@ -201,22 +195,20 @@ final class Recorder {
 
     private func refreshAfterChange(_ reason: String) {
         // 离开硬件通知栈再拆旧引擎。延迟任务必须确认录音还是原来那次。
+        // 空闲时仅让缓存失效。下次实际按住才访问新路由。
         engineDevice = nil
+        guard running else { return }
         changes += 1
         let change = changes
         let token = generation
         later(0) { [weak self] in
             guard let self, self.generation == token, self.changes == change else { return }
             if self.running { self.recover(reason) }
-            else {
-                do { try self.prepare() }
-                catch { Log.w("预备麦克风失败：\(error.localizedDescription)，下次开麦重试") }
-            }
         }
     }
 
     private func recover(_ reason: String) {
-        guard running, recoveryAllowed else { return }
+        guard running, recoveryAllowed, mayOpen() else { return }
         stop()
         engineDevice = nil
         generation += 1  // 丢弃旧引擎迟到的采样和定时任务。
@@ -282,7 +274,7 @@ extension Notification.Name {
     static let inputDevicesChanged = Notification.Name("NBInputDevicesChanged")
 }
 
-struct InputDevice {
+struct InputDevice: Codable {
     let id: AudioDeviceID
     let uid: String
     let name: String

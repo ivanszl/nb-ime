@@ -27,6 +27,10 @@ struct Settings {
     var pauseMedia = false           // 说话时压低系统音量；保留历史键名，兼容已打开的设置
     var sounds = false               // 开始和结束时的提示音
     var streamPreview = true         // 说话时实时显示文字
+    var referencePreviousSentence = false
+    var canReferencePreviousSentence: Bool {
+        referencePreviousSentence && polishProvider == .local && (polishClean != .off || polishFormat != .off)
+    }
     var polishProvider = Polish.Provider.local
     var polishClean = Polish.Level.mid    // 识别后去掉口误：重复、改口、语气词
     var polishFormat = Polish.Level.mid   // 识别后整理格式：标点、分段、列表
@@ -96,6 +100,7 @@ struct Settings {
         if let v = j["pauseMedia"] as? Bool { s.pauseMedia = v }
         if let v = j["sounds"] as? Bool { s.sounds = v }
         if let v = j["streamPreview"] as? Bool { s.streamPreview = v }
+        s.referencePreviousSentence = j["referencePreviousSentence"] as? Bool ?? false
         if let value = j["polishProvider"] as? String, let provider = Polish.Provider(rawValue: value) { s.polishProvider = provider }
         if let v = j["polishClean"] as? String, let l = Polish.Level(rawValue: v) { s.polishClean = l }
         if let v = j["polishFormat"] as? String, let l = Polish.Level(rawValue: v) { s.polishFormat = l }
@@ -119,6 +124,7 @@ struct Settings {
             "capsuleSkin": capsuleSkin.rawValue,
             "companionAnchorX": companionAnchorX, "companionAnchorY": companionAnchorY,
             "pauseMedia": pauseMedia, "sounds": sounds, "streamPreview": streamPreview, "onboarded": onboarded,
+            "referencePreviousSentence": referencePreviousSentence,
             "polishProvider": polishProvider.rawValue,
             "polishClean": polishClean.rawValue, "polishFormat": polishFormat.rawValue,
             "polishPort": polishPort, "polishLocalPort": polishLocalPort,
@@ -175,7 +181,7 @@ struct Settings {
         hotwordLines().compactMap(ReplaceRule.parse).filter(\.isPronunciationAlias)
     }
 
-    /// 文件可能被手改过，打开设置时重读一次
+    /// 开始一轮听写或打开设置时刷新，流式音频的每一帧共用本轮缓存。
     static func reloadHotwords() { cachedLines = nil }
 
     static func saveHotwords(_ lines: [String]) {

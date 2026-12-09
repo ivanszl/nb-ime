@@ -102,7 +102,7 @@ docs/setup-with-agent.md 帮我在这台 Mac 上搭一个能用的版本：
 
 ## 工作架构
 
-Mac 客户端负责收音、悬浮预览、本地纠错兜底与焦点校验粘贴，经 SSH 隧道连接局域网显卡机上的识别与润色服务。
+Mac 客户端负责收音、悬浮预览、本地纠错与焦点校验后的文本输入，经 SSH 隧道连接局域网显卡机上的识别与润色服务。
 
 <p align="center">
   <picture>
@@ -128,7 +128,7 @@ Mac 客户端负责收音、悬浮预览、本地纠错兜底与焦点校验粘�
 | 流式预览与编码缓存 | [`AppController.swift`](client-mac/Sources/AppController.swift) · [`encoder_cache.py`](server/encoder_cache.py) | 音频单次上传共享给预览与定稿；服务端 128 窗 LRU Mel 缓存让定稿位一致复用预览算过的音频窗 |
 | 上下文与自动学词 | [`InputContext.swift`](client-mac/Sources/InputContext.swift) · [`WordsPane.swift`](client-mac/Sources/WordsPane.swift) · [`EditLearner.swift`](client-mac/Sources/EditLearner.swift) | 异步抓取当前应用类别、窗口标题与光标前文，动态召回热词且不破坏 `cache_prompt`；从 `edits.jsonl` 自动挖掘高频改字（≥ 2 次）生成一键建议 |
 | 确定性护栏与润色 | [`Replace.swift`](client-mac/Sources/Replace.swift) · [`Hotfix.swift`](client-mac/Sources/Hotfix.swift) · [`HotwordEcho.swift`](client-mac/Sources/HotwordEcho.swift) · [`Spelling.swift`](client-mac/Sources/Spelling.swift) · [`Polish.swift`](client-mac/Sources/Polish.swift) | 最长优先固定替换、声调同音热词纠正、防抄热词表重认、干净短句免润色快路径，以及机械输出核验兜底 |
-| 焦点安全与远程粘贴 | [`Paster.swift`](client-mac/Sources/Paster.swift) · [`RetypeFocus.swift`](client-mac/Sources/RetypeFocus.swift) · [`Edits.swift`](client-mac/Sources/Edits.swift) | 发 ⌘V 前核对焦点（最多等 4 秒）、RustDesk 跨平台键位映射、剪贴板恢复与粘贴后改字记录（自动为 Electron 开启 `AXManualAccessibility`） |
+| 文本投递与取回 | [NativeTextDelivery.swift](client-mac/Sources/NativeTextDelivery.swift) · [History.swift](client-mac/Sources/History.swift) | ClawChat 和 Codex 使用定向系统文字事件，其余支持的本地控件直接替换选区。自动输入保留剪贴板。未发出的原句可在可用编辑器中重新输入，发出后无法确认的原句可从历史复制。 |
 
 </details>
 
@@ -168,8 +168,8 @@ cd client-mac && ./build.sh
 **常用自测命令**
 
 ```bash
-# 验证麦克风采样、休眠唤醒与设备切换恢复
-NBIME --mic-test
+# 在有麦克风的测试机连续计数 20 轮，可在轮次之间实际切换设备或睡眠唤醒
+NBIME --mic-test --rounds 20
 
 # 按实时节奏回放音频并对比预览开关
 NBIME --test-file clip.wav --preview on

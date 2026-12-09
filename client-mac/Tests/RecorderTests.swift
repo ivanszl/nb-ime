@@ -188,8 +188,8 @@ final class RecorderHarness {
         }
         do {
             let h = RecorderHarness(); try h.start(); h.feed(); h.recorder.stop(); h.wake()
-            check(h.engines.count == 2 && !h.recorder.running, "空闲唤醒即准备新引擎，不开启录音")
-            try h.start(); check(h.engines.count == 2, "唤醒后开麦复用已准备的新引擎")
+            check(h.engines.count == 1 && !h.recorder.running, "空闲唤醒只让缓存失效")
+            try h.start(); check(h.engines.count == 2, "唤醒后的实际按键才建新引擎")
             h.recorder.stop()
         }
         do {
@@ -202,11 +202,11 @@ final class RecorderHarness {
             check(h.engines.count == 2 && h.engines.last?.selected == 2, "按住期间切设备重建并选择新设备")
             h.feed([0.2]); h.recorder.stop()
             h.device = InputDevice(id: 1, uid: "one", name: "old"); h.change()
-            check(h.engines.count == 3 && !h.recorder.running, "空闲切设备只准备，不自动录音")
+            check(h.engines.count == 2 && !h.recorder.running, "空闲切设备不打开新引擎")
         }
         do {
             let h = RecorderHarness(); try h.start(); h.feed(); h.recorder.stop(); h.change()
-            check(h.engines.count == 2, "同一 ID 的设备重连也会重建")
+            try h.start(); check(h.engines.count == 2, "同一 ID 重连后的按键也会重建")
         }
         do {
             let h = RecorderHarness(); try h.start(); h.feed()
