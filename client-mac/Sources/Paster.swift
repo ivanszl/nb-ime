@@ -46,6 +46,7 @@ struct PasteTarget: Equatable {
     let pid: pid_t
     let bundleID: String?
     var rustDeskSession: RustDeskPasteSession? = nil
+    var rustDeskSessionSource: String = "na"
     var isRustDesk: Bool { bundleID == "com.carriez.rustdesk" }
     var editorHost: String? {
         switch bundleID {
@@ -55,20 +56,29 @@ struct PasteTarget: Equatable {
         }
     }
 
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.pid == rhs.pid && lhs.bundleID == rhs.bundleID && lhs.rustDeskSession == rhs.rustDeskSession
+    }
+
     static func frontmost() -> PasteTarget? {
         NSWorkspace.shared.frontmostApplication.map(Self.init)
     }
 
     init(_ app: NSRunningApplication) {
         let pid = app.processIdentifier
-        self.init(pid: pid, bundleID: app.bundleIdentifier,
-                  rustDeskSession: app.bundleIdentifier == "com.carriez.rustdesk" ? RustDeskPaste.current(pid: pid) : nil)
+        if app.bundleIdentifier == "com.carriez.rustdesk" {
+            let resolved = RustDeskPaste.resolve(pid: pid)
+            self.init(pid: pid, bundleID: app.bundleIdentifier, rustDeskSession: resolved.session, rustDeskSessionSource: resolved.source)
+        } else {
+            self.init(pid: pid, bundleID: app.bundleIdentifier)
+        }
     }
 
-    init(pid: pid_t, bundleID: String?, rustDeskSession: RustDeskPasteSession? = nil) {
+    init(pid: pid_t, bundleID: String?, rustDeskSession: RustDeskPasteSession? = nil, rustDeskSessionSource: String = "na") {
         self.pid = pid
         self.bundleID = bundleID
         self.rustDeskSession = rustDeskSession
+        self.rustDeskSessionSource = rustDeskSessionSource
     }
 }
 
@@ -123,6 +133,7 @@ final class PasteDelivery {
         var hasContent: Bool { !snapshot.isEmpty }
     }
 
+    static let localSyncDelay: TimeInterval = 0.02
     static let localRestoreDelay: TimeInterval = 0.50
     private static let remoteSyncDelay: TimeInterval = 0.7
     private static let remoteReadWindow: TimeInterval = 2.0
@@ -209,7 +220,19 @@ final class PasteDelivery {
         next()
     }
 
-    /// 完整事件还须带左侧修饰键的设备位；Flutter / RustDesk 用它同步左右修饰键状态。
+    /// 本机 macOS 应用使用隔离事件源的标准 2 事件 Cmd+V，打上豁免标签避免穿过自身热键钩子自回环。
+    static func localShortcut() -> [CGEvent] {
+        let source = CGEventSource(stateID: .privateState)
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false) else { return [] }
+        for event in [down, up] {
+            event.flags = .maskCommand
+            event.setIntegerValueField(.eventSourceUserData, value: Hotkey.textInputEventTag)
+        }
+        return [down, up]
+    }
+
+    /// 完整 4 事件（带左侧修饰键设备位）；Flutter / RustDesk 用它同步远端左右修饰键状态。
     static func shortcut(control: Bool = false) -> [CGEvent] {
         let source = CGEventSource(stateID: .privateState)
         let command = control ? CGEventFlags(rawValue: CGEventFlags.maskControl.rawValue | 0x1)
@@ -222,6 +245,7 @@ final class PasteDelivery {
         let events = keys.compactMap { code, down, flags -> CGEvent? in
             guard let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) else { return nil }
             event.flags = flags
+            event.setIntegerValueField(.eventSourceUserData, value: Hotkey.textInputEventTag)
             return event
         }
         return events.count == keys.count ? events : []
@@ -406,7 +430,9 @@ final class PasteDelivery {
             reject(.targetChanged)
             return
         }
-        let events = Self.shortcut(control: destination.rustDeskSession?.useControl == true)
+        let remote = destination.isRustDesk
+        let events = remote ? Self.shortcut(control: destination.rustDeskSession?.useControl == true)
+                            : Self.localShortcut()
         guard canPost(), !events.isEmpty else {
             reject(.failed)
             return
@@ -419,7 +445,6 @@ final class PasteDelivery {
             reject(.clipboardChanged)
             return
         }
-        let remote = destination.isRustDesk
         let original = captureOriginal()
         guard currentChange() == originalChange else {
             timing.clipboardMS = elapsed(clipboardStart)
@@ -474,6 +499,8 @@ final class PasteDelivery {
                 reject(rejection)
                 return
             }
+            let useControl = remote && destination.rustDeskSession?.useControl == true
+            log("PASTE_KEY host=\(destination.bundleID ?? "unknown") key=\(useControl ? "ctrl+v" : "cmd+v") events=\(events.count) remote=\(remote) session=\(destination.rustDeskSessionSource)")
             let postStart = now()
             if events.count == 4 {
                 post(events[0])
@@ -481,6 +508,11 @@ final class PasteDelivery {
                 later(0.015) { [self] in
                     post(events[2])
                     post(events[3])
+                }
+            } else if events.count == 2 {
+                post(events[0])
+                later(0.015) { [self] in
+                    post(events[1])
                 }
             } else {
                 events.forEach(post)
@@ -511,7 +543,7 @@ final class PasteDelivery {
             request.report?(.syncing)
             later(Self.remoteSyncDelay, send)
         } else {
-            send()
+            later(Self.localSyncDelay, send)
         }
     }
 

@@ -8,6 +8,19 @@ struct RustDeskPasteSession: Equatable {
 }
 
 enum RustDeskPaste {
+    private static var cachedSessions: [pid_t: RustDeskPasteSession] = [:]
+
+    static func resolve(pid: pid_t, directory: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences/com.carriez.RustDesk/peers")) -> (session: RustDeskPasteSession?, source: String) {
+        if let live = current(pid: pid, directory: directory) {
+            cachedSessions[pid] = live
+            return (live, "hit")
+        }
+        if let cached = cachedSessions[pid] {
+            return (cached, "cached")
+        }
+        return (nil, "miss")
+    }
+
     static func current(pid: pid_t, directory: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences/com.carriez.RustDesk/peers")) -> RustDeskPasteSession? {
         let app = AXUIElementCreateApplication(pid)
         var window: CFTypeRef?, title: CFTypeRef?
