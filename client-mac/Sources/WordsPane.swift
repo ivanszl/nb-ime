@@ -131,8 +131,22 @@ final class WordsPane: Pane, NSTextFieldDelegate {
         ])
     }
 
+    private var heroRefreshScheduled = false
+
     private func refreshHero() {
-        let st = Tuning.status()
+        guard view.window?.isVisible == true || heroTitle.stringValue.isEmpty, !heroRefreshScheduled else { return }
+        heroRefreshScheduled = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let st = Tuning.status()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.heroRefreshScheduled = false
+                self.applyHero(st)
+            }
+        }
+    }
+
+    private func applyHero(_ st: Tuning.Status) {
         heroTitle.stringValue = st.headline
         heroDetail.stringValue = st.detail
         heroCard.layer?.backgroundColor = (st.isDue ? Self.dueBG : Self.calmBG).cgColor

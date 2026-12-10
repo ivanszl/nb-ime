@@ -50,7 +50,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         if window == nil { build() }
         if let tab { select(tab.rawValue) }
         Settings.reloadHotwords()
-        refreshTuningBadge()
+        refreshTuningBadge(force: true)
         NotificationCenter.default.post(name: .hotwordsChanged, object: nil)
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
@@ -189,7 +189,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         window = w
 
         select(Tab.tuning.rawValue)
-        refreshTuningBadge()
+        refreshTuningBadge(force: true)
         NotificationCenter.default.addObserver(forName: .hotwordsChanged, object: nil, queue: .main) { [weak self] _ in
             self?.refreshTuningBadge()
         }
@@ -198,8 +198,19 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         }
     }
 
-    private func refreshTuningBadge() {
-        navItems.first?.showsBadge = Tuning.status().isDue
+    private var badgeRefreshScheduled = false
+
+    private func refreshTuningBadge(force: Bool = false) {
+        guard force || window?.isVisible == true, !badgeRefreshScheduled else { return }
+        badgeRefreshScheduled = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let due = Tuning.status().isDue
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.badgeRefreshScheduled = false
+                self.navItems.first?.showsBadge = due
+            }
+        }
     }
 
     private func select(_ index: Int) {
@@ -634,7 +645,15 @@ final class HistoryPane: Pane, NSTableViewDataSource, NSTableViewDelegate {
         add(group, after: 10)
         add(UI.footnote("保留最近 \(History.limit) 条记录与 \(Recordings.limit) 段录音，仅存本机。手动改过的句子会自动供 Agent 调优分析。", width: SettingsWindow.inner - 4), after: 0)
         reload()
-        NotificationCenter.default.addObserver(forName: .historyChanged, object: nil, queue: .main) { [weak self] _ in self?.reload() }
+        NotificationCenter.default.addObserver(forName: .historyChanged, object: nil, queue: .main) { [weak self] _ in
+            guard let self, self.view.window?.isVisible == true else { return }
+            self.reload()
+        }
+    }
+
+    override func viewWillAppear() {
+        super.viewWillAppear()
+        reload()
     }
 
     private func reload() {

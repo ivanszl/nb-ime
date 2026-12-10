@@ -94,12 +94,20 @@ enum History {
         return Array(out.reversed().prefix(limit))
     }
 
+    private static let writeQueue = DispatchQueue(label: "com.newbaselab.nbime.history.write", qos: .utility)
+
     private static func save() {
-        write(items)
-        NotificationCenter.default.post(name: .historyChanged, object: nil)
+        let snapshot = items
+        let targetURL = url
+        writeQueue.async {
+            write(snapshot, to: targetURL)
+        }
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .historyChanged, object: nil)
+        }
     }
 
-    private static func write(_ items: [HistoryEntry]) {
+    private static func write(_ items: [HistoryEntry], to targetURL: URL = url) {
         let arr: [[String: Any]] = items.map {
             var j: [String: Any] = ["text": $0.text, "time": $0.date.timeIntervalSince1970, "seconds": $0.seconds, "app": $0.app]
             j["id"] = $0.id.uuidString
@@ -110,7 +118,7 @@ enum History {
             return j
         }
         if let d = try? JSONSerialization.data(withJSONObject: arr, options: [.prettyPrinted]) {
-            try? d.write(to: url, options: .atomic)
+            try? d.write(to: targetURL, options: .atomic)
         }
     }
 
