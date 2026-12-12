@@ -174,3 +174,20 @@ Get-Content -Tail 20 -Encoding UTF8 %USERPROFILE%\nb-transcribe\server.log
 
 - **单流预览**：CapsWriter v2.6 停止后运行 `python install-dictation-preview.py <CapsWriter-Offline目录>`，然后启动服务。安装器会备份旧的接收模块。新版 Mac 客户端在音频帧上附带可选的 `nb_preview` 范围，服务端从同一缓冲区提交短草稿，结果有独立 ID。未带此字段的客户端沿用原协议。服务器未安装此模块时，新客户端仍可正常定稿。
 - **前端编码器窗口缓存**：CapsWriter v2.6 停止后运行 `python install-encoder-cache.py <CapsWriter-Offline目录>`，自动备份原 `encoder.py`（`.py.before-nb-encoder-cache`）并给 `QwenAudioEncoder.sess_fe` 套上 128 窗有界 LRU 缓存。预览阶段已编码过的 1 秒 Mel 窗在松手定稿时直接位一致命中缓存，显著减少长句松手后的 ONNX CPU 编码耗时。
+
+## 与 Windows 回归任务共用 CPU
+
+[资源分配脚本](itx-budget.ps1)可选，输入法不依赖它。示例针对 ITX-1 上的 6 核 12 线程处理器。它每两秒检查 PowerShell 进程列表变化，仅匹配两个指定的 `rig-test.ps1` 启动路径，把两路测试及已识别的子进程限制在同一组 8 个逻辑处理器。语音服务保持原来的 CPU 范围。短任务可能在检查前结束，其他入口启动的任务不受限制。
+
+在同一台机器的合成满载对照中，两组各识别 12 次，中位耗时从 422 ms 降到 224 ms。去除标点后，24 次转写均与空闲基准一致。计时仅覆盖本机识别服务，未测实际构建耗时。
+
+**其他机器请先核对物理核映射、进程树和脚本路径。** 示例中的 `0xff` 对应本机前四个物理核，线程数相同也可能有不同的映射。按实际环境调整脚本、安装器与测试中的主机名、掩码及路径。在测试入口空闲时，用同一 Windows 用户从本目录运行以下命令。安装会注册开机启动的低优先级计划任务。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy RemoteSigned -File .\test-itx-budget.ps1
+# 检查通过后再安装
+powershell -NoProfile -ExecutionPolicy RemoteSigned -File .\install-itx-budget.ps1
+Get-ScheduledTask -TaskName NBVoiceRigBudget
+```
+
+撤回时运行 `powershell -NoProfile -ExecutionPolicy RemoteSigned -File .\install-itx-budget.ps1 -Remove`。已限核的进程保留原掩码直到退出。安装器会保留 `%LOCALAPPDATA%\NBVoiceBudget` 中的脚本和日志，重新安装前请先移走旧脚本。
