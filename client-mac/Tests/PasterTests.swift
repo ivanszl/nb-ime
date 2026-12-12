@@ -47,19 +47,19 @@ import Cocoa
         let remote = PasteFocus(target: PasteTarget(pid: 8, bundleID: "com.carriez.rustdesk"), element: nil, remote: nil, native: host.capture())
         DeliveryBoardCases.run(submit: { isRemote, validate in
             var statuses: [PasteStatus] = []
-            delivery.paste("synthetic", destination: isRemote ? remote : local(), validating: validate,
+            Paster.editSelection("synthetic", destination: isRemote ? remote : local(), validating: validate,
                            report: { statuses.append($0) })
             return statuses.last
         }, check: { ok, name in check(ok, name) })
         check(host.writes == Array(repeating: "synthetic", count: 3), "三个本地请求各调用一次，两个远端请求均未触碰本地接口")
         statuses = []
         host.acknowledge = false
-        delivery.paste("没收到回执", destination: local(), report: { statuses.append($0) })
+        Paster.editSelection("没收到回执", destination: local(), report: { statuses.append($0) })
         RunLoop.current.run(until: Date().addingTimeInterval(0.4))
         check(statuses == [.posted] && host.editor.string == String(repeating: "synthetic", count: 3) + "没收到回执" && host.writes.count == 4,
               "写接口无法确认结果时仅调用一次，系统未重投或假报确认")
         statuses = []
-        delivery.paste("换焦点", destination: local(), validating: { false }, report: { statuses.append($0) })
+        Paster.editSelection("换焦点", destination: local(), validating: { false }, report: { statuses.append($0) })
         check(statuses == [.targetChanged] && host.writes.count == 4, "发出前换焦点返回明确未发")
         let clock = PasteClock()
         let flow = PasteFlow(now: { clock.now }, later: clock.later)

@@ -52,6 +52,29 @@ struct NativeTextDelivery: NativeTextDestination {
 
     func isCurrentFocus() -> Bool { isFocused() }
 
+    var selectedText: String? {
+        guard initial.selection.length > 0 else { return nil }
+        return (initial.value as NSString).substring(with: initial.selection)
+    }
+
+    func selectionUnchanged() -> Bool {
+        initial.selection.length > 0 && isFocused() && initial.matches(read())
+    }
+
+    func acceptsEdit(_ text: String) -> Bool {
+        guard initial.selection.length > 0,
+              Self.isTextPayload(text, allowsLineBreaks: initial.multiline && permitsTextLineBreaks) else { return false }
+        let expected = (initial.value as NSString).replacingCharacters(in: initial.selection, with: text)
+        return State(value: expected, selection: NSRange(location: initial.selection.location + text.utf16.count, length: 0),
+                     multiline: initial.multiline) != nil
+    }
+
+    func containsEdit(_ text: String) -> Bool {
+        guard isFocused(), let current = read() else { return false }
+        let expected = (initial.value as NSString).replacingCharacters(in: initial.selection, with: text)
+        return expected.utf16.elementsEqual(current.value.utf16)
+    }
+
     var textBeforeSelection: String {
         guard initial.selection.length == 0 else { return "" }
         return (initial.value as NSString).substring(to: initial.selection.location)

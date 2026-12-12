@@ -44,15 +44,21 @@
 > Tomorrow's personal utilities may not be off-the-shelf installers — they may be reference repos you hand to an AI.
 
 - **Private & self-hosted** — Audio streams over an SSH tunnel to a LAN GPU box running local speech recognition (`CapsWriter-Offline` + `Qwen3-ASR-1.7B`) and optional local Q4 polishing. Choosing DeepSeek Flash sends only draft text, never audio.
-- **0.5–0.8 s release-to-paste** — Adaptive VAD tail trimming, leading-silence crop, a 128-window LRU frontend encoder cache (saving 100–345 ms on longer clips), deterministic `temperature = 0.0` decoding (100% run-to-run consistency), and a fast path that skips LLM polishing on clean short sentences.
+- **Faster release-to-paste** — Adaptive VAD tail trimming, leading-silence crop, a 128-window LRU frontend encoder cache (saving 100–345 ms on longer clips), deterministic `temperature = 0.0` decoding (100% run-to-run consistency), and a fast path that skips LLM polishing on clean short sentences.
 - **Context-aware accuracy** — Reads the active app category, window title, and text before the caret on key-down to inject dynamic technical hotwords, and mines recurring manual edits from local logs into one-click dictionary suggestions.
 - **Zero-dependency native AppKit** — Pure Swift, resident in the menu bar, built with zero third-party packages and tuned down to concentric corner radii, optical baseline alignment, and critically damped motion.
 
 ---
 
+## Edit selected text by voice in 0.3.0
+
+Select text in an editable field, hold your dictation shortcut, and wait for **说指令**. Say “精简这段话” to shorten the passage, “翻译成英文” to translate it into English, or “把 Claude 全部换成 Codex” to replace a name. Release to apply. Say “取消” to cancel. Use the host app’s ⌘Z to undo where supported.
+
+The Mac applies literal replacements. Rewrites send the selection and instruction to your self-hosted Q4 endpoint even when Flash is selected for dictation. The limit is 1,500 selected characters in a field of up to 32,768 UTF-16 code units. If the indicator still says **正在听**, ordinary dictation is active. Remote desktops and some custom editors cannot expose a selection. Disable **语音编辑选区** under **通用** to dictate over a selection as before.
+
 ## Skins & Interface
 
-Five purpose-built native skins — **Little Ghost** (a persistent desktop companion that stays softly translucent in any draggable corner, exposes the full menu on right-click, flies above your caret on key-down, expresses every state purely through graphics, dashes from text head to tail as words land, pops a mint-green `✓` ripple, and glides back home), **Antigravity** (waveform-free card with a 4-color bottom energy beam), **AI Glow** (Liquid Glass with continuous orbital dispersion), **Frosted Glass** (real `NSVisualEffectView` blur + directional Fresnel rim), and **Minimal Flat** (1px hairline contour + live red dot) — paired with a minimalist sidebar Settings window and a live preview stage.
+Five purpose-built native skins — **Little Ghost** (a persistent desktop companion that stays softly translucent in any draggable corner, exposes the full menu on right-click, flies above your caret on key-down, expresses every state purely through graphics, dashes from text head to tail as words land, pops a mint-green `✓` ripple, and glides back home), **Antigravity** (waveform-free card with a voice-reactive arched glow), **AI Glow** (Liquid Glass with continuous orbital dispersion), **Frosted Glass** (real `NSVisualEffectView` blur + directional Fresnel rim), and **Minimal Flat** (1px hairline contour + live red dot) — paired with a minimalist sidebar Settings window and a live preview stage.
 
 <p align="center">
   <picture>
@@ -125,7 +131,7 @@ The Mac client handles audio capture, floating preview, post-processing guardrai
 
 | Area | Files | Highlights |
 |---|---|---|
-| Floating HUD & skins | [`CapsuleSkin.swift`](client-mac/Sources/CapsuleSkin.swift) · [`Capsule.swift`](client-mac/Sources/Capsule.swift) · [`GhostCompanion.swift`](client-mac/Sources/GhostCompanion.swift) · [`AppearancePane.swift`](client-mac/Sources/AppearancePane.swift) | Five skins including the persistent **Little Ghost** companion (60 FPS Bézier caret-chasing, head-to-tail writing dash, strict high-confidence Electron/Chromium/Flutter caret resolver with remote-desktop pass-through, click-through flight, uniform idle translucency, pure graphical states) plus `NSGlassEffectView`, layered `NSVisualEffectView`, floating energy beam, and 1px hairline |
+| Floating HUD & skins | [`CapsuleSkin.swift`](client-mac/Sources/CapsuleSkin.swift) · [`Capsule.swift`](client-mac/Sources/Capsule.swift) · [`GhostCompanion.swift`](client-mac/Sources/GhostCompanion.swift) · [`AppearancePane.swift`](client-mac/Sources/AppearancePane.swift) | Five skins including the persistent **Little Ghost** companion (60 FPS Bézier caret-chasing, head-to-tail writing dash, strict high-confidence Electron/Chromium/Flutter caret resolver with remote-desktop pass-through, click-through flight, uniform idle translucency, pure graphical states) plus `NSGlassEffectView`, layered `NSVisualEffectView`, voice-reactive glow, and 1px hairline |
 | Global hotkeys | [`Hotkey.swift`](client-mac/Sources/Hotkey.swift) | `CGEventTap` across keyboard & mouse: lone modifiers, F-keys, or mouse side buttons (up to two); auto-resyncs if macOS disables the tap; clean pass-through in RustDesk |
 | Audio & VAD frontend | [`Audio.swift`](client-mac/Sources/Audio.swift) · [`AdaptiveTail.swift`](client-mac/Sources/AdaptiveTail.swift) · [`AudioPreprocess.swift`](client-mac/Sources/AudioPreprocess.swift) | Explicit mic selection with plug/unplug recovery, short-tap silence guard, adaptive tail trimming, leading-silence crop (150 ms pre-roll), +12 dB soft-limiting AGC, last 20 WAV clips kept locally |
 | Streaming & encoder cache | [`AppController.swift`](client-mac/Sources/AppController.swift) · [`encoder_cache.py`](server/encoder_cache.py) | Single audio upload shared between live preview and final pass; 128-window LRU mel cache reuses encoded preview windows bit-identically on finalization |

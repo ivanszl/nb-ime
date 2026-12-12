@@ -1,4 +1,4 @@
-// 设置窗口：极简工具风格双栏布局（无边框透明标题栏 + 浅灰侧栏 + 1pt 细分割线 + 面包屑顶栏 + 纯白内容区）。
+// 设置窗口：极简工具风格双栏布局（无边框透明标题栏 + 浅灰侧栏 + 1pt 细分割线 + 单层页标题 + 浅色分组画布）。
 // 全程使用显式 Auto Layout 约束，彻底杜绝侧栏遮挡正文的问题。
 
 import Cocoa
@@ -21,9 +21,9 @@ protocol SettingsHost: AnyObject {
 
 final class SettingsWindow: NSObject, NSWindowDelegate {
     static let sidebarWidth: CGFloat = 172
-    static let headerHeight: CGFloat = 46
+    static let headerHeight: CGFloat = 68
     static let width: CGFloat = 588
-    static let height: CGFloat = 512
+    static let height: CGFloat = 502
     static let inner: CGFloat = width - 56
 
     private var window: NSWindow?
@@ -31,7 +31,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     private var panes: [Pane] = []
     private var pageHost: NSView?
     private var activePane: Pane?
-    private let breadcrumbTitle = UI.label("", size: 13, weight: .medium, color: UI.titleInk)
+    private let pageTitle = UI.label("", size: 21, weight: .semibold, color: UI.titleInk)
+    private let customize = NSButton(title: "自定显示", target: nil, action: nil)
     private weak var host: SettingsHost?
 
     init(host: SettingsHost) { self.host = host }
@@ -58,8 +59,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
 
     var nsWindow: NSWindow? { window }
 
-    private func build() {
-        guard let host else { return }
+    func makeContent(host: SettingsHost) -> NSViewController {
         let specs: [(Tab, String, String, Pane)] = [
             (.tuning, "AI 调优", "wand.and.stars", WordsPane()),
             (.general, "常用", "slider.horizontal.3", GeneralPane(host: host)),
@@ -72,14 +72,14 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         let totalW = Self.sidebarWidth + 1 + Self.width
         let totalH = Self.headerHeight + Self.height
 
-        let canvas = NSView(frame: NSRect(x: 0, y: 0, width: totalW, height: totalH))
+        let canvas = BackgroundView(frame: NSRect(x: 0, y: 0, width: totalW, height: totalH))
 
         // 1. 左侧极简侧栏
         let sidebar = SolidView(color: UI.sidebarBG)
         sidebar.translatesAutoresizingMaskIntoConstraints = false
         canvas.addSubview(sidebar)
 
-        let nav = UI.vstack([], spacing: 2)
+        let nav = UI.vstack([], spacing: 5)
         nav.translatesAutoresizingMaskIntoConstraints = false
         sidebar.addSubview(nav)
 
@@ -87,14 +87,16 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             let item = SidebarNavItem(title: title, symbol: symbol)
             item.tagValue = tab.rawValue
             item.onClick = { [weak self] in self?.select(tab.rawValue) }
-            nav.addArrangedSubview(item)
-            item.widthAnchor.constraint(equalTo: nav.widthAnchor).isActive = true
-            item.heightAnchor.constraint(equalToConstant: 32).isActive = true
             return item
         }
+        for tab in [Tab.general, .appearance, .history, .tuning, .service] {
+            let item = navItems[tab.rawValue]
+            nav.addArrangedSubview(item)
+            item.widthAnchor.constraint(equalTo: nav.widthAnchor).isActive = true
+            item.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        }
 
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2"
-        let sidebarFoot = UI.label("NB 输入法 · v\(version)", size: 11, color: UI.subtleInk)
+        let sidebarFoot = UI.label("NB 输入法", size: 11, color: UI.subtleInk)
         sidebarFoot.translatesAutoresizingMaskIntoConstraints = false
         sidebar.addSubview(sidebarFoot)
 
@@ -103,7 +105,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         vDivider.translatesAutoresizingMaskIntoConstraints = false
         canvas.addSubview(vDivider)
 
-        // 3. 右侧主区域（顶栏面包屑 + 正文容器）
+        // 右侧主区域
         let rightPane = BackgroundView()
         rightPane.translatesAutoresizingMaskIntoConstraints = false
         canvas.addSubview(rightPane)
@@ -112,15 +114,19 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         topBar.translatesAutoresizingMaskIntoConstraints = false
         rightPane.addSubview(topBar)
 
-        let rootCrumb = UI.label("设置", size: 13, weight: .regular, color: UI.mutedInk)
-        let slash = UI.label("/", size: 12.5, weight: .regular, color: UI.subtleInk)
-        let crumbs = UI.hstack([rootCrumb, slash, breadcrumbTitle], spacing: 7)
-        crumbs.translatesAutoresizingMaskIntoConstraints = false
-        topBar.addSubview(crumbs)
-
-        let hDivider = SolidView(color: UI.hairline)
-        hDivider.translatesAutoresizingMaskIntoConstraints = false
-        topBar.addSubview(hDivider)
+        topBar.addSubview(pageTitle)
+        pageTitle.translatesAutoresizingMaskIntoConstraints = false
+        customize.bezelStyle = .inline
+        customize.isBordered = false
+        customize.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: nil)
+        customize.imagePosition = .imageLeading
+        customize.contentTintColor = UI.mutedInk
+        customize.toolTip = "只改变常用页显示的项目，保留你的设置"
+        customize.onAction { [weak self] sender in
+            (self?.activePane as? GeneralPane)?.customize(from: sender)
+        }
+        customize.translatesAutoresizingMaskIntoConstraints = false
+        topBar.addSubview(customize)
 
         let hostView = NSView()
         hostView.translatesAutoresizingMaskIntoConstraints = false
@@ -155,13 +161,10 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             topBar.topAnchor.constraint(equalTo: rightPane.topAnchor),
             topBar.heightAnchor.constraint(equalToConstant: Self.headerHeight),
 
-            crumbs.leadingAnchor.constraint(equalTo: topBar.leadingAnchor, constant: 28),
-            crumbs.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
-
-            hDivider.leadingAnchor.constraint(equalTo: topBar.leadingAnchor),
-            hDivider.trailingAnchor.constraint(equalTo: topBar.trailingAnchor),
-            hDivider.bottomAnchor.constraint(equalTo: topBar.bottomAnchor),
-            hDivider.heightAnchor.constraint(equalToConstant: 1),
+            pageTitle.leadingAnchor.constraint(equalTo: topBar.leadingAnchor, constant: 28),
+            pageTitle.bottomAnchor.constraint(equalTo: topBar.bottomAnchor, constant: -6),
+            customize.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -28),
+            customize.centerYAnchor.constraint(equalTo: pageTitle.centerYAnchor),
 
             hostView.leadingAnchor.constraint(equalTo: rightPane.leadingAnchor),
             hostView.trailingAnchor.constraint(equalTo: rightPane.trailingAnchor),
@@ -176,6 +179,12 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         root.view = canvas
         for p in panes { root.addChild(p) }
 
+        return root
+    }
+
+    private func build() {
+        guard let host else { return }
+        let root = makeContent(host: host)
         let w = NSWindow(contentViewController: root)
         w.title = "NB 输入法"
         w.styleMask = [.titled, .closable, .fullSizeContentView]
@@ -184,11 +193,11 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         w.isMovableByWindowBackground = true
         w.isReleasedWhenClosed = false
         w.delegate = self
-        w.setContentSize(NSSize(width: totalW, height: totalH))
+        w.setContentSize(root.view.frame.size)
         w.center()
         window = w
 
-        select(Tab.tuning.rawValue)
+        select(Tab.general.rawValue)
         refreshTuningBadge(force: true)
         NotificationCenter.default.addObserver(forName: .hotwordsChanged, object: nil, queue: .main) { [weak self] _ in
             self?.refreshTuningBadge()
@@ -213,7 +222,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         }
     }
 
-    private func select(_ index: Int) {
+    func select(_ index: Int) {
         guard panes.indices.contains(index), let hostView = pageHost else { return }
         let next = panes[index]
         if activePane !== next {
@@ -233,7 +242,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             activePane = next
         }
         if let tab = Tab(rawValue: index) {
-            breadcrumbTitle.stringValue = Self.tabTitles[tab] ?? ""
+            customize.isHidden = tab != .general
+            pageTitle.stringValue = Self.tabTitles[tab] ?? ""
         }
         for item in navItems { item.selected = (item.tagValue == index) }
     }
@@ -241,7 +251,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     func windowWillClose(_ n: Notification) { host?.cancelHotkeyCapture() }
 }
 
-// MARK: - 极简侧栏导航项（未选中透明，悬停微灰，选中纯白浮起白卡 + 细边框）
+// MARK: - 极简侧栏导航项（未选中透明，悬停微灰，选中时保留一层底色）
 
 private final class SidebarNavItem: NSView {
     var tagValue = 0
@@ -252,8 +262,7 @@ private final class SidebarNavItem: NSView {
     private let title: String
     private let symbol: String
 
-    private static let selectedBG = UI.dynamic(light: .white, dark: NSColor(hex: 0x262830))
-    private static let selectedBorder = UI.dynamic(light: NSColor(hex: 0xE5E7EB), dark: NSColor(white: 1, alpha: 0.11))
+    private static let selectedBG = UI.dynamic(light: .white, dark: NSColor(hex: 0x30323A))
     private static let hoverBG = UI.dynamic(light: NSColor(white: 0, alpha: 0.04), dark: NSColor(white: 1, alpha: 0.05))
     private static let idleText = UI.dynamic(light: NSColor(hex: 0x4B5563), dark: NSColor(hex: 0x9CA3AF))
     private static let idleIcon = UI.dynamic(light: NSColor(hex: 0x6B7280), dark: NSColor(hex: 0x8B92A0))
@@ -277,15 +286,12 @@ private final class SidebarNavItem: NSView {
         if selected {
             Self.selectedBG.setFill()
             path.fill()
-            Self.selectedBorder.setStroke()
-            path.lineWidth = 1
-            path.stroke()
         } else if hover {
             Self.hoverBG.setFill()
             path.fill()
         }
 
-        let iconColor = selected ? UI.titleInk : Self.idleIcon
+        let iconColor = selected ? NSColor.controlAccentColor : Self.idleIcon
         let cfg = NSImage.SymbolConfiguration(pointSize: 13, weight: selected ? .medium : .regular)
             .applying(.init(paletteColors: [iconColor]))
         if let img = NSImage(systemSymbolName: symbol, accessibilityDescription: title)?.withSymbolConfiguration(cfg) {
@@ -414,17 +420,75 @@ final class GeneralPane: Pane {
     private let polishDot = NSView()
     private let polishStatus = UI.label("", size: 11.5, color: UI.mutedInk)
 
-    init(host: SettingsHost) {
+    init(host: SettingsHost, preferences: UserDefaults = .standard) {
+        self.preferences = preferences
+        visible = preferences.stringArray(forKey: Option.preference)
+            .map { Set($0.compactMap(Option.init(rawValue:))) } ?? Option.initial
         self.host = host
         super.init(nibName: nil, bundle: nil)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
+    private enum Option: String, CaseIterable {
+        case key, second, microphone, duck, sound, engine, context, cleanup, editing, login
+        static let initial: Set<Self> = [.key, .second, .microphone, .sound, .editing, .login]
+        static let preference = "NBGeneralVisibleOptions"
+    }
+    private var rows: [Option: NSView] = [:]
+    private var labels: [Option: String] = [:]
+    private var groups: [(NSView, [Option])] = []
+    private let preferences: UserDefaults
+    private var visible: Set<Option>
+
+    private func row(_ key: Option, _ title: String, _ help: String?, _ accessory: NSView) -> NSView {
+        let view = UI.row(title, help, accessory)
+        rows[key] = view
+        labels[key] = title
+        return view
+    }
+
+    private func applyVisibility() {
+        if visible.isEmpty { visible = Option.initial }
+        for (key, row) in rows { row.isHidden = !visible.contains(key) }
+        for (group, keys) in groups { group.isHidden = visible.isDisjoint(with: keys) }
+    }
+
+    func customize(from sender: NSControl) {
+        guard recordingSlot == nil else { NSSound.beep(); return }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for key in Option.allCases {
+            let item = menu.addItem(withTitle: labels[key] ?? "", action: #selector(changeVisibility(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = key.rawValue
+            item.state = visible.contains(key) ? .on : .off
+            item.isEnabled = visible.count > 1 || !visible.contains(key)
+        }
+        menu.addItem(.separator())
+        for (title, action) in [("全部显示", "all"), ("恢复默认显示", "default")] {
+            let item = menu.addItem(withTitle: title, action: #selector(changeVisibility(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = action
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.isFlipped ? sender.bounds.maxY : 0), in: sender)
+    }
+
+    @objc func changeVisibility(_ sender: NSMenuItem) {
+        guard let value = sender.representedObject as? String else { return }
+        if let key = Option(rawValue: value) {
+            if !visible.insert(key).inserted { visible.remove(key) }
+        } else {
+            visible = value == "all" ? Set(Option.allCases) : Option.initial
+        }
+        applyVisibility()
+        preferences.set(visible.map(\.rawValue), forKey: Option.preference)
+        if view.window != nil && visible.contains(.engine) { checkPolishProvider() }
+    }
+
     override func build() {
         let s = Settings.current
 
-        add(UI.sectionTitle("快捷键"), after: 8)
         changeButtons = (0..<2).map { i in
             let b = UI.button("更换") { [weak self] in self?.startCapture(i) }
             b.controlSize = .small
@@ -439,10 +503,10 @@ final class GeneralPane: Pane {
         }
         clearButton.controlSize = .small
         let hotkeyGroup = GroupView([
-            UI.row("按住说话", "支持修饰键、F 键和鼠标侧键；三连短按重贴上一句",
-                   UI.hstack([caps[0], changeButtons[0]], spacing: 8), detailWidth: 275),
-            UI.row("备用快捷键", "可选，效果与主快捷键一致",
-                   UI.hstack([caps[1], changeButtons[1], clearButton], spacing: 6), detailWidth: 245),
+            row(.key, "按住说话", "支持修饰键、F 键和鼠标侧键；三连短按重贴上一句",
+                   UI.hstack([caps[0], changeButtons[0]], spacing: 8)),
+            row(.second, "备用快捷键", "可选，效果与主快捷键一致",
+                   UI.hstack([caps[1], changeButtons[1], clearButton], spacing: 6)),
         ])
         hotkeyHintBox = UI.pad(hotkeyHint, NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 4))
         hotkeyHintBox.isHidden = true
@@ -451,7 +515,8 @@ final class GeneralPane: Pane {
         add(hotkeyBlock, after: 18)
         refreshHotkeys()
 
-        add(UI.sectionTitle("声音"), after: 8)
+        mic.widthAnchor.constraint(lessThanOrEqualToConstant: 312).isActive = true
+        mic.cell?.lineBreakMode = .byTruncatingMiddle
         mic.controlSize = .regular
         mic.onAction { [weak self] _ in
             guard let self, let uid = self.mic.selectedItem?.representedObject as? String else { return }
@@ -468,14 +533,14 @@ final class GeneralPane: Pane {
             guard let self, self.mic.selectedItem?.representedObject as? String != Settings.current.micUID else { return }
             self.reloadMics()
         }
-        add(GroupView([
-            UI.row("麦克风", nil, mic),
-            UI.row("说话时压低媒体声音", "平滑静音，松开后自动恢复",
+        let audio = GroupView([
+            row(.microphone, "麦克风", nil, mic),
+            row(.duck, "听写时降低媒体音量", "平滑静音，松开后自动恢复",
                    UI.toggle(s.pauseMedia) { Settings.current.pauseMedia = $0 }),
-            UI.row("开始和结束提示音", nil, UI.toggle(s.sounds) { Settings.current.sounds = $0 }),
-        ]), after: 18)
+            row(.sound, "听写提示音", nil, UI.toggle(s.sounds) { Settings.current.sounds = $0 }),
+        ])
+        add(audio, after: 18)
 
-        add(UI.sectionTitle("润色与系统"), after: 8)
         polishDot.wantsLayer = true
         polishDot.layer?.cornerRadius = 3.5
         polishDot.widthAnchor.constraint(equalToConstant: 7).isActive = true
@@ -492,15 +557,19 @@ final class GeneralPane: Pane {
             AppController.setLoginItem(on)
         }
         let providerAccessory = UI.hstack([polishDot, polishStatus, provider], spacing: 6)
-        add(GroupView([
-            UI.row("润色引擎", "本地 Q4 离线处理；Flash 经 ITX 调用 DeepSeek", providerAccessory, detailWidth: 265),
-            UI.row("参考上一句", "仅本地 Q4，可核验的「文本编辑」已存文稿或 ChatGPT 网页会话。短句仍直出。",
-                   UI.toggle(s.referencePreviousSentence) { Settings.current.referencePreviousSentence = $0 }, detailWidth: 280),
-            UI.row("去口误力度", "清理重复、改口与语气词", clean, detailWidth: 280),
-            UI.row("登录时自动启动", nil, loginSwitch),
-        ]), after: 12)
-
-        add(UI.footnote("其余细节参数（标点、语言、尾音时长、改字追踪等）默认启用并由 Agent 在迭代时统一调优，可在「服务 › 配置文件」查看。", width: SettingsWindow.inner - 4), after: 0)
+        let extras = GroupView([
+            row(.engine, "润色引擎", "本地 Q4 离线处理；Flash 经 ITX 调用 DeepSeek", providerAccessory),
+            row(.context, "参考上一句", "仅本地 Q4，可核验的「文本编辑」已存文稿或 ChatGPT 网页会话。短句仍直出。",
+                   UI.toggle(s.referencePreviousSentence) { Settings.current.referencePreviousSentence = $0 }),
+            row(.cleanup, "去口误力度", "清理重复、改口与语气词", clean),
+            row(.editing, "语音编辑选区", "选中文字，按住说「精简这段话」。改写使用 ITX 本地 Q4。",
+                UI.toggle(s.voiceEditing) { Settings.current.voiceEditing = $0 }),
+            row(.login, "登录时启动", nil, loginSwitch),
+        ])
+        add(extras, after: 0)
+        groups = [(hotkeyBlock, [.key, .second]), (audio, [.microphone, .duck, .sound]),
+                  (extras, [.engine, .context, .cleanup, .editing, .login])]
+        applyVisibility()
     }
 
     override func viewWillAppear() {
@@ -508,7 +577,7 @@ final class GeneralPane: Pane {
         loginSwitch.state = SMAppService.mainApp.status == .enabled ? .on : .off
         reloadMics()
         refreshHotkeys()
-        checkPolishProvider()
+        if view.window != nil && visible.contains(.engine) { checkPolishProvider() }
     }
 
     override func viewWillDisappear() {
@@ -611,14 +680,14 @@ final class HistoryPane: Pane, NSTableViewDataSource, NSTableViewDelegate {
     private var rows: [HistoryEntry] = []
 
     override func build() {
-        search.placeholderString = "搜索历史记录"
-        search.widthAnchor.constraint(equalToConstant: 240).isActive = true
+        search.placeholderString = "搜索听写内容"
+        search.widthAnchor.constraint(equalToConstant: 268).isActive = true
         search.onAction { [weak self] _ in self?.reload() }
         let clear = UI.button("清空历史") { [weak self] in self?.confirmClear() }
         clear.controlSize = .small
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        add(UI.hstack([search, spacer, clear], spacing: 8), after: 12)
+        add(UI.hstack([search, spacer, clear], spacing: 8), after: 18)
 
         let col = NSTableColumn(identifier: .init("c"))
         table.addTableColumn(col)
@@ -643,7 +712,7 @@ final class HistoryPane: Pane, NSTableViewDataSource, NSTableViewDelegate {
         empty.centerXAnchor.constraint(equalTo: group.centerXAnchor).isActive = true
         empty.centerYAnchor.constraint(equalTo: group.centerYAnchor).isActive = true
         add(group, after: 10)
-        add(UI.footnote("保留最近 \(History.limit) 条记录与 \(Recordings.limit) 段录音，仅存本机。手动改过的句子会自动供 Agent 调优分析。", width: SettingsWindow.inner - 4), after: 0)
+        add(UI.footnote("仅存本机 · 最近 \(History.limit) 条听写与 \(Recordings.limit) 段录音。改字记录用于 Agent 调优。", width: SettingsWindow.inner - 4), after: 0)
         reload()
         NotificationCenter.default.addObserver(forName: .historyChanged, object: nil, queue: .main) { [weak self] _ in
             guard let self, self.view.window?.isVisible == true else { return }
@@ -720,7 +789,7 @@ private final class HistoryCell: NSTableCellView {
             meta += " · 已改字"
         }
         lines.append(UI.label(meta, size: 11, color: UI.subtleInk))
-        let left = UI.vstack(lines, spacing: 2.5)
+        let left = UI.vstack(lines, spacing: 6)
         for b in buttons {
             b.controlSize = .small
             b.alphaValue = 0
@@ -729,7 +798,7 @@ private final class HistoryCell: NSTableCellView {
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
         let h = NSStackView(views: [left, spacer] + buttons)
         h.alignment = .top
-        h.edgeInsets = NSEdgeInsets(top: 10, left: 16, bottom: 10, right: 16)
+        h.edgeInsets = NSEdgeInsets(top: 15, left: 18, bottom: 15, right: 18)
         h.translatesAutoresizingMaskIntoConstraints = false
         addSubview(h)
         NSLayoutConstraint.activate([
@@ -768,7 +837,6 @@ final class ServicePane: Pane {
 
     private weak var host: SettingsHost?
     private let badge = NSImageView()
-    private let badgeBG = NSView()
     private let titleLabel = UI.label("", size: 13.5, weight: .semibold, color: UI.titleInk)
     private let sub = UI.label("", size: 12, color: UI.mutedInk)
     private var sshRows: [NSView] = []
@@ -781,15 +849,7 @@ final class ServicePane: Pane {
     required init?(coder: NSCoder) { fatalError() }
 
     override func build() {
-        badgeBG.wantsLayer = true
-        badgeBG.layer?.cornerRadius = 9
-        badgeBG.translatesAutoresizingMaskIntoConstraints = false
-        badge.translatesAutoresizingMaskIntoConstraints = false
-        badgeBG.addSubview(badge)
-        NSLayoutConstraint.activate([
-            badgeBG.widthAnchor.constraint(equalToConstant: 36), badgeBG.heightAnchor.constraint(equalToConstant: 36),
-            badge.centerXAnchor.constraint(equalTo: badgeBG.centerXAnchor), badge.centerYAnchor.constraint(equalTo: badgeBG.centerYAnchor),
-        ])
+        badge.widthAnchor.constraint(equalToConstant: 24).isActive = true
         let test = UI.button("测试连接") { [weak self] in
             self?.sub.stringValue = "正在检测…"
             self?.host?.testConnection { _ in self?.refresh() }
@@ -797,17 +857,16 @@ final class ServicePane: Pane {
         test.controlSize = .small
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        let card = UI.hstack([badgeBG, UI.vstack([titleLabel, sub], spacing: 2), spacer, test], spacing: 12)
-        card.edgeInsets = NSEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
-        add(GroupView([card]), after: 18)
+        let card = UI.hstack([badge, UI.vstack([titleLabel, sub], spacing: 2), spacer, test], spacing: 12)
+        card.edgeInsets = NSEdgeInsets(top: 12, left: 18, bottom: 12, right: 18)
+        add(GroupView([card]), after: 26)
 
         let s = Settings.current
-        add(UI.sectionTitle("识别服务"), after: 8)
         let viaSSH = !s.tunnelHost.isEmpty
         let sshHost = field(viaSSH ? s.tunnelHost : "winrig") { Settings.current.tunnelHost = $0 }
         let hostField = field(s.serverHost) { Settings.current.serverHost = $0 }
         let port = field(String(s.serverPort)) { if let p = Int($0) { Settings.current.serverPort = p } }
-        let sshRow = UI.row("SSH 主机", "~/.ssh/config 中的主机名（需免密登录）", sshHost, detailWidth: 270)
+        let sshRow = UI.row("SSH 主机", "~/.ssh/config 中的主机名（需免密登录）", sshHost)
         let hostRow = UI.row("服务器", nil, hostField)
         sshRows = [sshRow]
         let mode = UI.segmented(["SSH 隧道", "局域网直连"], selected: viaSSH ? 0 : 1) { [weak self] i in
@@ -815,12 +874,13 @@ final class ServicePane: Pane {
             self?.sshRows.forEach { $0.isHidden = i != 0 }
         }
         sshRow.isHidden = !viaSSH
-        add(GroupView([
-            UI.row("连接方式", "SSH 隧道无需开放防火墙，切换网络自动重连", mode, detailWidth: 265),
+        let connection = GroupView([
+            UI.row("连接方式", "SSH 隧道无需开放防火墙，切换网络自动重连", mode),
             sshRow, hostRow, UI.row("端口", nil, port),
-        ]), after: 18)
+        ])
+        add(UI.disclosure("连接设置", content: connection), full: false, after: 24)
+        add(connection, after: 22)
 
-        add(UI.sectionTitle("关于与数据"), after: 8)
         let icon = NSImageView(image: NSApp.applicationIconImage)
         icon.widthAnchor.constraint(equalToConstant: 34).isActive = true
         icon.heightAnchor.constraint(equalToConstant: 34).isActive = true
@@ -829,7 +889,7 @@ final class ServicePane: Pane {
         let build = (info?["CFBundleVersion"] as? String).map { "（build " + $0 + "）" } ?? ""
         let meta = UI.vstack([
             UI.label("NB 输入法 \(version)\(build)", size: 13, weight: .semibold, color: UI.titleInk),
-            UI.label("Newbase Lab · CapsWriter 2.6 · 隐私本地流转", size: 11.5, color: UI.mutedInk),
+            UI.label("Newbase Lab", size: 11.5, color: UI.mutedInk),
         ], spacing: 2)
         let aboutGap = NSView()
         aboutGap.setContentHuggingPriority(.init(1), for: .horizontal)
@@ -841,7 +901,7 @@ final class ServicePane: Pane {
         actions.arrangedSubviews.compactMap { $0 as? NSButton }.forEach { $0.controlSize = .small }
         let aboutRow = UI.hstack([icon, meta, aboutGap, actions], spacing: 12)
         aboutRow.edgeInsets = NSEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
-        add(GroupView([aboutRow]), after: 0)
+        add(aboutRow, after: 0)
 
         refresh()
         NotificationCenter.default.addObserver(forName: .connectionChanged, object: nil, queue: .main) { [weak self] _ in self?.refresh() }
@@ -870,15 +930,13 @@ final class ServicePane: Pane {
     private func refresh() {
         guard let host else { return }
         let ok = host.isConnected
-        let sym = ok ? "checkmark" : "exclamationmark"
+        let sym = ok ? "checkmark" : "exclamationmark.triangle"
         badge.image = NSImage(systemSymbolName: sym, accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 15, weight: .bold))
-        badge.contentTintColor = ok ? NSColor(hex: 0x16a34a) : UI.orange
-        badgeBG.layer?.backgroundColor = (ok ? UI.green : UI.orange).withAlphaComponent(0.14).cgColor
+        badge.contentTintColor = ok ? .systemGreen : .systemOrange
         titleLabel.stringValue = ok ? "已连接 ITX" : "连不上 ITX"
         if ok {
-            let ms = host.latency.map { "延迟 \(Int($0.rounded())) 毫秒 · " } ?? ""
-            sub.stringValue = ms + "Qwen3-ASR-1.7B · 显卡加速"
+            sub.stringValue = host.latency.map { "延迟 \(Int($0.rounded())) 毫秒" } ?? "识别服务可用"
         } else {
             sub.stringValue = host.needsLocalNetwork
                 ? "请在「系统设置 › 隐私与安全性 › 本地网络」打开 NB 输入法"

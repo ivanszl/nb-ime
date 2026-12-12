@@ -100,7 +100,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
         let glyph: Glyph.MenuState = s.recording ? .recording : s.thinking ? .thinking(spinFrame) : s.status == .ready ? .normal : .dimmed
         statusItem.button?.image = Glyph.menuBarImage(glyph)
         header.status = s.status
-        if !tracking && menu.numberOfItems > 0 { rebuild() }
+        // 只在打开时重建菜单。扫描改字记录不应阻塞录音或投递。
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -178,6 +178,13 @@ final class MenuBar: NSObject, NSMenuDelegate {
         let recentItem = NSMenuItem(title: "最近识别", action: nil, keyEquivalent: "")
         recentItem.submenu = sub
         targetMenu.addItem(recentItem)
+        if let id = Paster.recoveryID {
+            let restore = item("找回上次输入前的剪贴板", "") {
+                if !Paster.recover(id) { NSSound.beep() }
+            }
+            restore.toolTip = "用输入前的内容替换当前剪贴板。两分钟内可找回一次。"
+            targetMenu.addItem(restore)
+        }
         let recovery = entries.first { $0.id == preferredRecovery && $0.needsPasteRecovery }
             ?? entries.first(where: \.needsPasteRecovery)
         if let recovery {
@@ -310,35 +317,21 @@ private final class MenuHeader: NSView {
             }
         }()
         let x: CGFloat = 14
-        color.withAlphaComponent(0.2).setFill()
-        NSBezierPath(ovalIn: NSRect(x: x - 3, y: 9, width: 14, height: 14)).fill()
         color.setFill()
-        NSBezierPath(ovalIn: NSRect(x: x, y: 12, width: 8, height: 8)).fill()
+        NSBezierPath(ovalIn: NSRect(x: x, y: 12.5, width: 7, height: 7)).fill()
         let bold: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: NSColor.labelColor]
         (title as NSString).draw(at: NSPoint(x: x + 15, y: 7), withAttributes: bold)
 
         let small: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.secondaryLabelColor]
-        let y: CGFloat = 30
-        var cx = x
-        ("按住" as NSString).draw(at: NSPoint(x: cx, y: y), withAttributes: small)
-        cx += ("按住 " as NSString).size(withAttributes: small).width
-        let capFont = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        let line = NSMutableAttributedString(string: "按住 ", attributes: small)
         for (i, hotkey) in hotkeys.enumerated() {
-            if i > 0 {
-                (" 或 " as NSString).draw(at: NSPoint(x: cx, y: y), withAttributes: small)
-                cx += (" 或 " as NSString).size(withAttributes: small).width
-            }
-            let capW = (hotkey as NSString).size(withAttributes: [.font: capFont]).width + 12
-            let cap = NSRect(x: cx, y: y, width: capW, height: 17)
-            let p = NSBezierPath(roundedRect: cap, xRadius: 5, yRadius: 5)
-            UI.chipBG.setFill()
-            p.fill()
-            NSColor.tertiaryLabelColor.setStroke()
-            p.lineWidth = 0.5
-            p.stroke()
-            (hotkey as NSString).draw(at: NSPoint(x: cx + 6, y: y + 1), withAttributes: [.font: capFont, .foregroundColor: NSColor.labelColor])
-            cx = cap.maxX
+            if i > 0 { line.append(NSAttributedString(string: " 或 ", attributes: small)) }
+            line.append(NSAttributedString(string: hotkey, attributes: [
+                .font: NSFont.systemFont(ofSize: 12, weight: .medium),
+                .foregroundColor: NSColor.labelColor,
+            ]))
         }
-        (" 说话" as NSString).draw(at: NSPoint(x: cx + 1, y: y), withAttributes: small)
+        line.append(NSAttributedString(string: " 说话", attributes: small))
+        line.draw(at: NSPoint(x: x + 15, y: 28))
     }
 }

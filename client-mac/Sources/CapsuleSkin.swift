@@ -22,7 +22,7 @@ enum CapsuleSkin: String, CaseIterable {
 
     var detail: String {
         switch self {
-        case .antigravity: return "精简悬浮卡片与底部四色能量光束，极致克制、聚焦文字"
+        case .antigravity: return "收音时，多彩光晕随音量从中央向两侧扩散"
         case .ghost: return "常驻桌角的极简小幽灵，纯图形表达收音、思考与完成，可拖动与右键菜单"
         case .intelligence: return "连续环绕光学流光与柔晕，层次清晰醒目"
         case .glass: return "真实磨砂玻璃与菲涅尔高光边，清透且主次分明"
@@ -61,8 +61,8 @@ enum CapsuleSkin: String, CaseIterable {
     var radius: CGFloat {
         switch self {
         case .minimal: return 8
-        case .antigravity, .ghost: return 14
-        case .glass, .intelligence: return rowHeight / 2
+        case .ghost: return 14
+        case .antigravity, .glass, .intelligence: return rowHeight / 2
         }
     }
 
@@ -199,7 +199,7 @@ enum CapsuleSkin: String, CaseIterable {
                 green: srgb(0x81C995),
                 ink: srgb(0xF1F3F4),
                 secondaryInk: srgb(0x9AA0A6),
-                border: NSColor(white: 1, alpha: 0.11),
+                border: NSColor(white: 1, alpha: 0.065),
                 divider: NSColor(white: 1, alpha: 0.08)
             )
         }
@@ -210,7 +210,7 @@ enum CapsuleSkin: String, CaseIterable {
             green: srgb(0x34A853),
             ink: srgb(0x1F1F1F),
             secondaryInk: srgb(0x5F6368),
-            border: srgb(0x0F172A, alpha: 0.09),
+            border: srgb(0x0F172A, alpha: 0.045),
             divider: srgb(0x0F172A, alpha: 0.07)
         )
     }
@@ -228,7 +228,13 @@ enum CapsuleSkin: String, CaseIterable {
     }
 
     func background(dark: Bool, reduceTransparency: Bool) -> NSColor {
-        if self == .antigravity || self == .ghost {
+        if self == .antigravity {
+            // 乳白底保留桌面色调，文字和光晕由上层独立绘制。
+            let opaque = reduceTransparency || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+            return dark ? Self.srgb(0x10141A, alpha: opaque ? 1 : 0.62)
+                        : Self.srgb(0xFFFFFF, alpha: opaque ? 1 : 0.60)
+        }
+        if self == .ghost {
             let alpha: CGFloat = reduceTransparency ? 1 : 0.97
             return dark
                 ? Self.srgb(0x16191F, alpha: alpha)
@@ -255,8 +261,8 @@ enum CapsuleSkin: String, CaseIterable {
 
 /// 设置预览与实际浮窗共用同一个表面：
 /// - AI 流光使用原生 Liquid Glass (`NSGlassEffectView`)；
-/// - 通透玻璃在底层铺真实 `NSVisualEffectView` 磨砂层，前景 `content` 独立叠加在正上方以保持 100% 锐利文字；
-/// - Antigravity 与极简平面不经玻璃合成。
+/// - Antigravity 和通透玻璃在底层铺真实 `NSVisualEffectView` 磨砂层，前景 `content` 独立叠加在正上方以保持 100% 锐利文字；
+/// - 小幽灵与极简平面不经玻璃合成。
 final class CapsuleSurface: NSView {
     let content = CapsuleView()
     private let glass = NSGlassEffectView()
@@ -273,12 +279,10 @@ final class CapsuleSurface: NSView {
         glass.frame = bounds
         glass.autoresizingMask = [.width, .height]
 
-        frost.material = .hudWindow
         frost.blendingMode = .behindWindow
         frost.state = .active
         frost.wantsLayer = true
         frost.layer?.masksToBounds = true
-        frost.layer?.cornerCurve = .continuous
         frost.frame = bounds
         frost.autoresizingMask = [.width, .height]
 
@@ -289,11 +293,29 @@ final class CapsuleSurface: NSView {
 
     override func layout() {
         super.layout()
-        if frost.superview != nil {
-            frost.frame = bounds
-            frost.layer?.cornerRadius = skin.radius
-            frost.alphaValue = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency ? 0 : 0.78
-        }
+        if frost.superview != nil { layoutFrost() }
+    }
+
+    func applyCardShadow() {
+        wantsLayer = true
+        guard skin.hasPanelShadow else { clearCardShadow(); return }
+        shadow = NSShadow()
+        layer?.shadowColor = NSColor.black.cgColor
+        layer?.shadowOpacity = skin == .antigravity ? 0.10 : 0.14
+        layer?.shadowRadius = skin == .intelligence ? 14 : 12
+        layer?.shadowOffset = CGSize(width: 0, height: -4)
+    }
+
+    func clearCardShadow() {
+        shadow = nil
+        layer?.shadowOpacity = 0
+    }
+
+    private func layoutFrost() {
+        frost.frame = bounds
+        frost.layer?.cornerRadius = skin.radius
+        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        frost.alphaValue = reduce ? 0 : (skin == .antigravity ? 1 : 0.78)
     }
 
     private func applySkin() {
@@ -309,11 +331,11 @@ final class CapsuleSurface: NSView {
             addSubview(glass)
             glass.contentView = content
         } else {
-            if skin == .glass {
+            if skin == .glass || skin == .antigravity {
+                frost.material = skin == .antigravity ? .popover : .hudWindow
+                frost.layer?.cornerCurve = skin == .antigravity ? .circular : .continuous
                 frost.blendingMode = blurWithinWindow ? .withinWindow : .behindWindow
-                frost.frame = bounds
-                frost.layer?.cornerRadius = skin.radius
-                frost.alphaValue = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency ? 0 : 0.78
+                layoutFrost()
                 addSubview(frost)
             }
             // NSGlassEffectView 会接管内容布局；移出后恢复按父视图伸缩。

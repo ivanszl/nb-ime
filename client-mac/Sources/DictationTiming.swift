@@ -12,6 +12,7 @@ final class DictationTiming {
     private var asr: TimeInterval?
     private var polished: TimeInterval?
     private var posted: TimeInterval?
+    var voiceEdit: VoiceEdit?
     var pasteFocus: PasteFlow.FocusTiming?
     var pasteDelivery: PasteDelivery.Timing?
     var remoteDestination = false
@@ -33,8 +34,43 @@ final class DictationTiming {
     static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
     var releaseMilliseconds: Int { released.map { Int((Self.now - $0) * 1000) } ?? -1 }
 
+    /// 按听写/编辑及目标应用类型独立比较，本次样本不参与自己的耗时基线。
+    struct LatencyWindow {
+        private var samples: [Int] = []
+
+        mutating func record(milliseconds: Int) -> Bool {
+            guard milliseconds >= 0 else { return false }
+            let threshold = samples.count < 8 ? 1500 : max(750, samples.sorted()[samples.count / 2] * 5 / 2)
+            if samples.count >= 32 { samples.removeFirst() }
+            samples.append(milliseconds)
+            return milliseconds > threshold
+        }
+    }
+
+    private static var recent: [String: LatencyWindow] = [:]
+    private static let recentLock = NSLock()
+
+    private func slowStage() -> String? {
+        guard let released, let posted, posted >= released else { return nil }
+        let route = (voiceEdit == nil ? "dictate" : "edit") + (remoteDestination ? "_remote" : "_local")
+        let elapsed = Int(((posted - released) * 1000).rounded())
+        Self.recentLock.lock()
+        let slow = Self.recent[route, default: LatencyWindow()].record(milliseconds: elapsed)
+        Self.recentLock.unlock()
+        guard slow else { return nil }
+        var stage = "unknown"
+        if let asr, let polished, asr <= polished, polished <= posted {
+            let stages = [("asr", asr - released), ("process", polished - asr), ("deliver", posted - polished)]
+            stage = stages.max(by: { $0.1 < $1.1 })?.0 ?? stage
+        }
+        return "DICTATION_SLOW id=\(id.uuidString) route=\(route) release_to_post_ms=\(elapsed) longest=\(stage)"
+    }
+
     func report(_ outcome: String, console: Bool = false) {
-        if outcome == "posted" { posted = Self.now }
+        if outcome == "posted", posted == nil {
+            posted = Self.now
+            if let slow = slowStage() { output(slow, console: console) }
+        }
         if outcome == "observed" {
             output("DICTATION_OBSERVED id=\(id.uuidString) observed_ms=\(ms(Self.now))", console: console)
             return

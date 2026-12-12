@@ -36,6 +36,18 @@ enum Polish {
         return true
     }
 
+    /// 只放行完整、已确认拼写的短指令。临时从屏幕提取的词不参与判定。
+    private static let namedCommand = try! NSRegularExpression(
+        pattern: #"^(?:请|帮我|请帮我)?(?:打开|启动|重启|关闭|更新|升级|检查|运行|切换到|连接到|部署到) ?([A-Za-z][A-Za-z0-9_.+-]{1,19}(?: [A-Za-z][A-Za-z0-9_.+-]{1,11})?)。\z"#
+    )
+
+    static func canSkipNamedCommand(_ text: String, hotwords: [String]) -> Bool {
+        guard text.utf8.count <= 80, !hotwords.isEmpty,
+              let match = namedCommand.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let range = Range(match.range(at: 1), in: text) else { return false }
+        return hotwords.contains(String(text[range]))
+    }
+
     // MARK: 熔断保护
 
     /// 润色服务连续网络失败时短暂降级，避免服务异常期间每次输入都白等数秒超时。
@@ -127,7 +139,9 @@ enum Polish {
         let prepared = prepare(raw, clean: clean, hotwords: effectiveHotwords)
         let text = prepared.text, pre = prepared.note
         guard content(text).count >= minChars else { return done(text, pre + "太短，不整理") }
-        if canSkipModel(text) { return done(text, pre + "短句直出") }
+        if canSkipModel(text) || canSkipNamedCommand(text, hotwords: hotwords) {
+            return done(text, pre + "短句直出")
+        }
         if breaker.shouldSkip() { return done(text, pre + "润色暂停中，用原文") }
         let started = Date()
         var finished = false

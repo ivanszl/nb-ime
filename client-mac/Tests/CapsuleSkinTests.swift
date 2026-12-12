@@ -30,8 +30,32 @@ import Cocoa
         check(switches == 1, "原生按钮执行一次切换")
         capsule.resumeListening()
         check(button.superview == nil && !button.isEnabled && panel.ignoresMouseEvents, "恢复收音立即收回切换入口，恢复鼠标穿透")
+        warningSurface.skin = .antigravity
+        capsule.showListening()
+        capsule.setLevel(0.72)
+        let preview = CapsuleSurface()
+        preview.skin = .antigravity
+        preview.applyCardShadow()
+        func checkPanel(_ state: String) {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+            panel.layoutIfNeeded()
+            let layer = warningSurface.layer
+            check(!panel.hasShadow && panel.ignoresMouseEvents, "\(state)：不用窗口阴影且保持鼠标穿透")
+            check(layer?.shadowOpacity == preview.layer?.shadowOpacity && (layer?.shadowOpacity ?? 0) > 0 &&
+                  layer?.shadowRadius == preview.layer?.shadowRadius && layer?.shadowOffset == preview.layer?.shadowOffset,
+                  "\(state)：独立浮窗与设置预览共用投影")
+            let card = warningSurface.frame
+            check(card.size == warningSurface.content.desiredSize() && card.midX == panel.frame.width / 2 &&
+                  card.midY == panel.frame.height / 2 && card.minY > 0, "\(state)：留出投影空间且不压缩内容")
+        }
+        checkPanel("收音")
+        capsule.setPreview("今天的天气真不错。")
+        capsule.showThinking()
+        checkPanel("展开识别")
+        warningSurface.skin = .glass
         capsule.show(.note("mic.slash", "没听到声音"), for: 5)
         check(panel.ignoresMouseEvents, "没有内建麦时提示不会截取鼠标")
+        check(panel.contentView === warningSurface && panel.hasShadow, "切回通透玻璃恢复系统投影")
         capsule.hide()
         check(CapsuleSkin(storedValue: nil) == .intelligence, "旧配置保留 AI 流光")
         check(CapsuleSkin(storedValue: "unknown") == .intelligence, "未知皮肤安全回退")
@@ -50,14 +74,29 @@ import Cocoa
                       "\(skin) / \(status)：状态文案保留单行和正常高度")
             }
             warningSurface.skin = skin
+            capsule.showListening(editing: true)
+            check(warningSurface.content.listeningLabel == "说指令", "\(skin)：编辑模式明确提示指令")
+            capsule.showThinking(editing: true)
+            check(warningSurface.content.thinkingLabel == "编辑中", "\(skin)：编辑模式保留到处理阶段")
+            capsule.showListening()
+            check(warningSurface.content.listeningLabel == "正在听", "\(skin)：下一次普通听写恢复收音提示")
             capsule.showThinking()
             capsule.updatePasteFeedback(.posted, isCurrent: true)
+            check(!warningSurface.content.delivered, "\(skin)：发键但未观测落字不显示完成徽标")
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
             let folded = { skin == .ghost ? warningSurface.content.mode == .idle : !panel.isVisible }
             check(folded(), "\(skin)：发键后收起，不显示成功面板")
             capsule.updatePasteFeedback(.observed, isCurrent: true)
             check(folded(), "\(skin)：落字观测到得晚也不会重新打开提示")
             capsule.showThinking()
+            if skin != .ghost {
+                capsule.updatePasteFeedback(.posted, isCurrent: true)
+                capsule.updatePasteFeedback(.observed, isCurrent: true)
+                check(warningSurface.content.delivered, "\(skin)：淡出期间收到确认，原位显示完成徽标")
+                capsule.showListening()
+                check(!warningSurface.content.delivered, "\(skin)：下一轮没有残留完成状态")
+                capsule.showThinking()
+            }
             capsule.updatePasteFeedback(.targetChanged, isCurrent: true, canShowNotice: false)
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
             check(folded(), "\(skin)：短按新热键时上一句取消，旧等待状态收起且不弹出提示")
@@ -132,8 +171,97 @@ import Cocoa
         check(CapsuleSkin.antigravity.hasPanelShadow, "Antigravity 皮肤带悬浮阴影")
         check(CapsuleSkin.antigravity.badgeX == (CapsuleSkin.antigravity.rowHeight - CapsuleSkin.antigravity.badgeSize) / 2,
               "Antigravity 严格满足上下左同心边距")
-        check(CapsuleSkin.antigravity.waveWidth == 0, "Antigravity 移除波形图，由底部光束独担音量指示")
+        check(CapsuleSkin.antigravity.waveWidth == 0, "Antigravity 收音光晕不占用波形宽度")
         view.skin = .antigravity; view.mode = .listening; view.clearPreview()
+        for skin in [CapsuleSkin.antigravity, .glass, .minimal, .antigravity] {
+            surface.skin = skin
+            let frost = surface.subviews.compactMap { $0 as? NSVisualEffectView }.first
+            if skin == .minimal {
+                check(frost == nil, "切回平面移除磨砂层")
+                continue
+            }
+            check(frost?.material == (skin == .antigravity ? .popover : .hudWindow),
+                  "切换皮肤恢复各自的磨砂材质")
+            check(surface.subviews.last === view && view.alphaValue == 1, "文字在磨砂层上方独立绘制")
+            surface.blurWithinWindow = true
+            check(frost?.blendingMode == .withinWindow, "预览模糊舞台背景")
+            surface.blurWithinWindow = false
+            check(frost?.blendingMode == .behindWindow, "实际浮窗模糊桌面背景")
+        }
+        check(CapsuleSkin.antigravity.radius * 2 == CapsuleSkin.antigravity.rowHeight, "收音条两端为半圆")
+        var halo = AntigravityHalo()
+        for _ in 0..<5 { halo.tick(target: 1, dt: 1.0 / 60) }
+        check(halo.crown > halo.shoulders && halo.shoulders > halo.wings && halo.wings > 0,
+              "开口时拱顶先亮，沿肩部传到两侧")
+        halo.settle(dt: 0.1, reduceMotion: true)
+        let resting = halo.crown
+        halo.settle(dt: 0.5, reduceMotion: true)
+        check(halo.crown == resting && resting > 0, "减少动态效果时识别光晕保持静止")
+        for _ in 0..<90 { halo.tick(target: 0, dt: 1.0 / 60) }
+        check(halo.crown < 0.002 && halo.wings < 0.002, "停顿后整片光晕回落")
+        for dark in [false, true] {
+            surface.skin = .antigravity
+            surface.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            view.reset(to: .listening)
+            func render(_ name: String) throws -> NSBitmapImageRep {
+                surface.setFrameSize(view.desiredSize())
+                surface.layoutSubtreeIfNeeded()
+                let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+                view.cacheDisplay(in: view.bounds, to: bitmap)
+                if CommandLine.arguments.contains("--render") {
+                    let url = URL(fileURLWithPath: "\(dark ? "dark" : "light")-\(name).png")
+                    try bitmap.representation(using: .png, properties: [:])!.write(to: url)
+                }
+                return bitmap
+            }
+            func color(_ image: NSBitmapImageRep, _ x: Double, _ y: Double) -> NSColor {
+                image.colorAt(x: Int(Double(image.pixelsWide) * x),
+                              y: Int(Double(image.pixelsHigh) * y))!.usingColorSpace(.sRGB)!
+            }
+            let quiet = try render("quiet")
+            view.target = 1
+            for _ in 0..<30 { view.tick() }
+            let loud = try render("loud")
+            func warmth(_ image: NSBitmapImageRep) -> CGFloat {
+                let c = color(image, 0.62, 0.15)
+                return c.redComponent - c.blueComponent
+            }
+            check(warmth(loud) > warmth(quiet) + 0.15, "收音拱顶暖色随音量增强")
+            for x in [0.11, 0.89] {
+                let c = color(loud, x, 0.80)
+                check(c.blueComponent > c.redComponent + 0.1, "光晕延伸到两侧下方")
+            }
+            // 图标外侧与同一片光晕连续，旧圆底会在这里造成突变。
+            func badgeSeam(_ image: NSBitmapImageRep) -> CGFloat {
+                let center = CapsuleSkin.antigravity.badgeX + CapsuleSkin.antigravity.badgeSize / 2
+                let width = Double(image.pixelsWide) / Double(image.pixelsHigh) * CapsuleSkin.antigravity.rowHeight
+                let a = color(image, (center - 10) / width, 0.5)
+                let b = color(image, (center - 13) / width, 0.5)
+                return max(abs(a.redComponent - b.redComponent), abs(a.greenComponent - b.greenComponent),
+                           abs(a.blueComponent - b.blueComponent))
+            }
+            check(badgeSeam(loud) < 0.10, "收音麦克风不叠加圆底")
+            view.mode = .thinking
+            view.freeze()
+            let release = try render("release")
+            check(badgeSeam(release) < 0.10, "识别转圈不叠加圆底")
+            check(abs(warmth(release) - warmth(loud)) < 0.02, "松手时识别光晕承接收音末帧")
+            for _ in 0..<60 { view.tick() }
+            let processing = try render("processing")
+            check(warmth(processing) > warmth(quiet) + 0.06 && warmth(processing) < warmth(loud),
+                  "识别中不跟随残留音量，保留柔和光晕")
+            view.mode = .listening
+            for _ in 0..<30 { view.tick() }
+            view.setPreview("今天的天气真不错。")
+            view.freeze()
+            _ = try render("expanded")
+            view.mode = .thinking
+            for _ in 0..<30 { view.tick() }
+            _ = try render("expanded-thinking")
+            view.reset(to: .listening)
+            let reset = try render("reset")
+            check(abs(warmth(reset) - warmth(quiet)) < 0.02, "重新收音不残留上次光晕")
+        }
         let agCollapsedW = view.desiredSize().width
         view.skin = .glass; view.mode = .listening; view.clearPreview()
         let glassCollapsedW = view.desiredSize().width

@@ -31,6 +31,21 @@ import Cocoa
     }
     static func main() {
         _ = NSApplication.shared
+        do {
+            var scans = 0
+            let bar = MenuBar(recentEntries: { [] }, hotkeys: { [61] },
+                              tuningHint: { scans += 1; return nil }, captureDestination: { nil })
+            bar.menuNeedsUpdate(bar.menu)
+            bar.menuWillOpen(bar.menu)
+            bar.menuDidClose(bar.menu)
+            let before = scans
+            bar.update(.init(status: .ready, recording: true))
+            bar.update(.init(status: .ready, thinking: true))
+            bar.update(.init(status: .ready))
+            check(before > 0 && scans == before, "菜单关闭后收音、识别和投递不重新扫描改字")
+            bar.menuNeedsUpdate(bar.menu)
+            check(scans > before, "下次打开菜单刷新改字建议")
+        }
         let original = frame(), captured = RetypeFocus.capture(original)!
         check(RetypeFocus.capture(nil) == nil, "读不到上下文不猜")
         check(captured.matches(frame()), "相同应用、会话、窗口、焦点可以恢复")

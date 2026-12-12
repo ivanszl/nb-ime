@@ -55,7 +55,7 @@ import Cocoa
                     self.order.finish(id, .notSent)
                 case .deliver(let destination):
                     var outcome = DictationDeliveryOrder.Outcome.notSent
-                    PasteDelivery().paste(text, destination: destination, confirmed: { value, caret in
+                    Paster.editSelection(text, destination: destination, confirmed: { value, caret in
                         outcome = .confirmed(value: value, caret: caret)
                     }, report: { status in
                         if status == .posted { outcome = .unconfirmed }

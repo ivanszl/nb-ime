@@ -45,6 +45,18 @@ import Foundation
         check(capped.first == "SpecialHit", "大词表超上限时，命中当前上下文的用户热词优先保留")
         check(capped.count == 10, "命中词已去重且用户热词不超过上限")
 
+        let task = InputContext(appName: "Cursor", bundleID: "", windowTitle: "Term10",
+                                textBeforeCaret: "启动 Claude Code", selectedText: "Codex", dynamicTerms: [])
+        let ranked = InputContext.selectASRHotwords(
+            userHotwords: ["Term1", "Term10", "Claude Code", "Codex"], context: task, maxUserWords: 3)
+        check(ranked == ["Codex", "Claude Code", "Term10"], "词表超限按选区、光标前文、标题优先，英文同前缀不误召回")
+        let pair = ["Claude Code", "ClawChat"]
+        check(InputContext.selectASRHotwords(userHotwords: pair, context: ctx).prefix(2) == pair[...],
+              "词表未超限时保持用户为易混词设定的相对顺序")
+        let remote = InputContext(appName: "RustDesk", bundleID: "", windowTitle: "Term10")
+        check(InputContext.selectASRHotwords(userHotwords: ["Term1", "Term10"], context: remote, maxUserWords: 1) == ["Term1"],
+              "远程桌面标题不改变用户词库优先级")
+
         // 远程桌面（RustDesk）窗口标题不提取为动态热词，避免把主机名、域名塞进热词表诱发抄表
         let rustdesk = InputContext(
             appName: "RustDesk", bundleID: "com.carriez.rustdesk",

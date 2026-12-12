@@ -170,15 +170,37 @@ struct InputContext: Equatable {
     /// 词表较短时保留全部用户热词并追加屏幕动态词；词表超过上限时优先保留命中当前屏幕上下文的热词，抑制热词表回声。
     static func selectASRHotwords(userHotwords: [String], context: InputContext,
                                   maxUserWords: Int = maxASRUserHotwords) -> [String] {
-        let contextBlob = [context.windowTitle, context.textBeforeCaret, context.selectedText]
-            .joined(separator: "\n").lowercased()
-        let selectedUser: [String]
-        if userHotwords.count <= maxUserWords || contextBlob.isEmpty {
-            selectedUser = Array(userHotwords.prefix(maxUserWords))
-        } else {
-            let matched = userHotwords.filter { !$0.isEmpty && contextBlob.contains($0.lowercased()) }
-            let rest = userHotwords.filter { w in !matched.contains(w) }
-            selectedUser = Array((matched + rest).prefix(maxUserWords))
+        let limit = max(0, maxUserWords)
+        var selectedUser = Array(userHotwords.prefix(limit))
+        if limit > 0, userHotwords.count > limit {
+            // 只有需要取舍时才调整顺序。远程桌面的窗口名不能参与加权。
+            let remote = isRemoteDesktop(bundleID: context.bundleID, appName: context.appName)
+            let snippets = [context.selectedText, context.textBeforeCaret,
+                            remote ? "" : context.windowTitle, remote ? "" : context.appName]
+                .map { stripNoise($0).lowercased() }
+            // 匹配完整英文标识和多词专名，避免 Code 挤走 Codex、Term1 抢 Term10。
+            func matches(_ word: String, _ snippet: String) -> Bool {
+                guard !word.isEmpty else { return false }
+                func joined(_ c: Character?) -> Bool {
+                    guard let c else { return false }
+                    return c.isASCII && (c.isLetter || c.isNumber || c == "_")
+                }
+                var rest = snippet[...]
+                while let hit = rest.range(of: word) {
+                    let left = snippet[..<hit.lowerBound].last
+                    let right = snippet[hit.upperBound...].first
+                    if !(joined(word.first) && joined(left)) && !(joined(word.last) && joined(right)) { return true }
+                    rest = rest[hit.upperBound...]
+                }
+                return false
+            }
+            var groups = [[String]](repeating: [], count: snippets.count + 1)
+            for term in userHotwords {
+                let key = term.lowercased()
+                let rank = snippets.firstIndex(where: { matches(key, $0) }) ?? snippets.count
+                groups[rank].append(term)
+            }
+            selectedUser = Array(groups.joined().prefix(limit))
         }
         var seen = Set(selectedUser.map { $0.lowercased() })
         var combined = selectedUser

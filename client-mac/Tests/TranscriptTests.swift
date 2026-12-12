@@ -9,6 +9,14 @@ import Foundation
         if value() { passed += 1 } else { failed += 1; print("FAIL: \(name)") }
     }
     static func shortSentenceTests() {
+        var latency = DictationTiming.LatencyWindow()
+        check(!latency.record(milliseconds: -1), "未完成的样本不触发延迟提示")
+        check(latency.record(milliseconds: 1600), "冷启动高延迟可见")
+        for _ in 0..<9 { _ = latency.record(milliseconds: 400) }
+        check(!latency.record(milliseconds: 900), "正常波动不标记")
+        check(latency.record(milliseconds: 1200), "偶发延迟按历史中位数检出")
+        for _ in 0..<32 { _ = latency.record(milliseconds: 1200) }
+        check(!latency.record(milliseconds: 1200), "连续变化后基线自动更新")
         let body = "请帮忙确认今晚发布任务已经全部顺利完成并归档" // 22 个汉字
         for tail in ["。", "？", "！", "?", "!"] {
             check(Polish.canSkipModel(String(body.dropLast()) + tail), "纯中文单句含句末标点共 22 字可直出")
@@ -31,7 +39,16 @@ import Foundation
         for filler in ["嗯", "呃", "啊", "额", "那个", "这个", "就是", "然后", "其实", "我想说", "怎么说"] {
             check(!Polish.canSkipModel("明天" + filler + "再讨论。"), "保留口语线索：\(filler)")
         }
+        for text in ["打开 ClawChat。", "请帮我重启 Claude Code。", "切换到Liveware。"] {
+            check(Polish.canSkipNamedCommand(text, hotwords: words), "完整术语短指令直出 \(text)")
+        }
+        for text in ["打开 clawchat。", "打开 Claude。", "打开 Claude Code？", "嗯，打开 ClawChat。",
+                     "不要打开 ClawChat。", "打开 Clochat。", "打开 ClawChat。\n", "打开 ClawChat 不对。"] {
+            check(!Polish.canSkipNamedCommand(text, hotwords: words), "不确定的短指令保留润色 \(text)")
+        }
         var output = "", note = ""
+        Polish.run("请打开 Claude Code。", clean: .mid, format: .mid, hotwords: words) { output = $0; note = $1 }
+        check(output == "请打开 Claude Code。" && note == "短句直出", "用户热词指令同步直出")
         Polish.run("帮忙查帮忙查服务是否启动。", clean: .strong, format: .mid, hotwords: []) { output = $0; note = $1 }
         check(output == "帮忙查服务是否启动。" && note.hasSuffix("短句直出"), "生产入口先做本机修正，再同步直出")
         Polish.run("好的。", clean: .strong, format: .mid, hotwords: []) { output = $0; note = $1 }

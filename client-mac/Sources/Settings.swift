@@ -27,6 +27,7 @@ struct Settings {
     var pauseMedia = false           // 说话时压低系统音量；保留历史键名，兼容已打开的设置
     var sounds = false               // 开始和结束时的提示音
     var streamPreview = true         // 说话时实时显示文字
+    var voiceEditing = true
     var referencePreviousSentence = false
     var canReferencePreviousSentence: Bool {
         referencePreviousSentence && polishProvider == .local && (polishClean != .off || polishFormat != .off)
@@ -81,6 +82,7 @@ struct Settings {
             s.save()
             return s
         }
+        if let v = j["voiceEditing"] as? Bool { s.voiceEditing = v }
         if let v = j["tunnelHost"] as? String { s.tunnelHost = v }
         if let v = j["serverHost"] as? String { s.serverHost = v }
         if let v = j["serverPort"] as? Int { s.serverPort = v }
@@ -124,7 +126,7 @@ struct Settings {
             "capsuleSkin": capsuleSkin.rawValue,
             "companionAnchorX": companionAnchorX, "companionAnchorY": companionAnchorY,
             "pauseMedia": pauseMedia, "sounds": sounds, "streamPreview": streamPreview, "onboarded": onboarded,
-            "referencePreviousSentence": referencePreviousSentence,
+            "referencePreviousSentence": referencePreviousSentence, "voiceEditing": voiceEditing,
             "polishProvider": polishProvider.rawValue,
             "polishClean": polishClean.rawValue, "polishFormat": polishFormat.rawValue,
             "polishPort": polishPort, "polishLocalPort": polishLocalPort,
@@ -133,7 +135,7 @@ struct Settings {
         ]
         if let hotkeyCode2 { j["hotkeyCode2"] = Int(hotkeyCode2) }
         if let d = try? JSONSerialization.data(withJSONObject: j, options: [.prettyPrinted, .sortedKeys]) {
-            try? d.write(to: Settings.configURL)
+            try? d.write(to: Settings.configURL, options: .atomic)
         }
     }
 
@@ -151,10 +153,12 @@ struct Settings {
 
     // MARK: 热词
 
+    private static let hotwordLock = NSLock()
     private static var cachedLines: [String]?
 
     /// 热词文件里的每一行（去掉空行和 # 开头的注释），热词页原样编辑的就是这些
     static func hotwordLines() -> [String] {
+        hotwordLock.lock(); defer { hotwordLock.unlock() }
         if let cachedLines { return cachedLines }
         let text = (try? String(contentsOf: hotwordsURL, encoding: .utf8)) ?? ""
         let lines = text.split(whereSeparator: \.isNewline)
@@ -182,13 +186,13 @@ struct Settings {
     }
 
     /// 开始一轮听写或打开设置时刷新，流式音频的每一帧共用本轮缓存。
-    static func reloadHotwords() { cachedLines = nil }
+    static func reloadHotwords() { hotwordLock.withLock { cachedLines = nil } }
 
     static func saveHotwords(_ lines: [String]) {
         let text = "# 一行一个词，识别时作为上下文提示给模型；「错的=对的」是一定替换的规则，几种错法用顿号隔开\n"
             + lines.map { $0 + "\n" }.joined()
         try? text.write(to: hotwordsURL, atomically: true, encoding: .utf8)
-        cachedLines = lines
+        hotwordLock.withLock { cachedLines = lines }
         NotificationCenter.default.post(name: .hotwordsChanged, object: nil)
     }
 

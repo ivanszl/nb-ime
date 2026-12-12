@@ -35,9 +35,11 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     private var pressedAt: TimeInterval = 0
     private var adaptiveTail = AdaptiveTail()
     private var softAGC = AudioPreprocess.SoftAGC()
-    private var inputContext = InputContext.empty
+    private var cachedASR: [String]?
+    private var inputContext = InputContext.empty { didSet { cachedASR = nil } }
     private var pending: [Float] = []
     private var recordingConnectionLost = false
+    private var pendingRewrite: UUID?
     private var peakLevel: Float = 0
     private var showingMicWarning = false
     private var switchAfterRelease: InputDevice?
@@ -167,6 +169,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             self?.settingsChanged()
         }
         NotificationCenter.default.addObserver(forName: .hotwordsChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.cachedASR = nil
             self?.refreshAgentDue()
         }
         NotificationCenter.default.addObserver(forName: .historyChanged, object: nil, queue: .main) { [weak self] _ in
@@ -321,6 +324,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
 
     private func hotkeyDown() {
         let down = DictationTiming.now
+        let showAt = DispatchTime.now() + Settings.current.holdThreshold
         // 能走到这里说明快捷键全都松开过，按理应该是空闲。收尾那 0.3 秒里又按下是正常的，别打断；停得比这久就是上次没收好尾，收掉再开始
         if phase != .idle {
             let stuck = Date().timeIntervalSince(phaseAt)
@@ -341,6 +345,14 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         switchAfterRelease = nil
         mediaDuck.begin(enabled: Settings.current.pauseMedia)
         edits.finish()   // 又要说下一句了，上一句改成什么样就按现在的记
+        // 新的一轮会使旧选区失效，不让尚未返回的改写占住投递队列。
+        if let pendingRewrite {
+            deliveryOrder.finish(pendingRewrite, .skipped)
+            self.pendingRewrite = nil
+        }
+        for timing in releasedAt.values where timing.voiceEdit != nil {
+            deliveryOrder.finish(timing.id, .skipped)
+        }
         let round = beginTiming(pressed: down)
         startTime = Date().timeIntervalSince1970
         adaptiveTail.reset()
@@ -353,33 +365,36 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         Caret.warmUpFrontmostApp()
         recorder.start(id: round)
         frontDestination = anchored(PasteFocus.capture(app: front))
+        recordingTiming?.voiceEdit = VoiceEdit.capture(frontDestination, unchanged: hotkey.unchangedInput())
         beginSentence(round, pressed: down)
         inputContext = InputContext(appName: frontApp, bundleID: front?.bundleIdentifier ?? "")
         let id = taskId
-        InputContext.captureAsync(app: front, focus: frontDestination?.element) { [weak self] ctx in
-            guard let self, self.taskId == id else { return }
-            self.inputContext = ctx
-            if !ctx.dynamicTerms.isEmpty {
-                Log.w("上下文 \(ctx.scene.rawValue) 动态词：\(ctx.dynamicTerms.joined(separator: "、"))")
+        if recordingTiming?.voiceEdit == nil {
+            InputContext.captureAsync(app: front, focus: frontDestination?.element) { [weak self] ctx in
+                guard let self, self.taskId == id else { return }
+                self.inputContext = ctx
+                if !ctx.dynamicTerms.isEmpty {
+                    Log.w("上下文 \(ctx.scene.rawValue) 动态词：\(ctx.dynamicTerms.joined(separator: "、"))")
+                }
             }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + Settings.current.holdThreshold) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: showAt) { [weak self] in
             guard let self, self.taskId == id, self.phase == .holding else { return }
             self.feedbackOwner = self.recordingTiming?.id
             self.phase = .recording
+            self.capsule.showListening(editing: self.recordingTiming?.voiceEdit != nil)
+            self.capsule.setLevel(self.peakLevel)
             self.recorder.monitorSilence()
             self.startPreview()
             self.flush()
             self.mediaDuck.playStartSound { Sounds.start() }
-            self.capsule.showListening()
-            self.capsule.setLevel(self.peakLevel)
             self.refreshStatus()
         }
     }
 
     private func beginSentence(_ id: UUID, pressed: TimeInterval) {
         deliveryOrder.begin(id, destination: frontDestination)
-        let eligible = Settings.current.canReferencePreviousSentence && !pasteFlow.isBusy
+        let eligible = recordingTiming?.voiceEdit == nil && Settings.current.canReferencePreviousSentence && !pasteFlow.isBusy
         previousSentence.begin(id, target: eligible ? SentenceTarget.capture(frontDestination) : nil, pressed: pressed)
     }
 
@@ -434,6 +449,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     @discardableResult
     private func beginTiming(pressed: TimeInterval) -> UUID {
         Settings.reloadHotwords()
+        cachedASR = nil
         let id = UUID()
         taskId = id.uuidString
         pressedAt = pressed
@@ -457,7 +473,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         pending = []
         let secs = Double(audio.count) / 16000
         let mic = recorder.input?.name ?? InputDevices.defaultName ?? "麦克风"
-        let file = testFile == nil ? Recordings.save(audio, id: id) : nil
+        let file = testFile == nil && timing.voiceEdit == nil ? Recordings.save(audio, id: id) : nil
         if audio.isEmpty {
             deliveryOrder.finish(timing.id, .skipped)
             previousSentence.clear()
@@ -507,7 +523,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         let asrHot = currentASRHotwords()
         taskContext[id] = ctx
         taskASRHotwords[id] = asrHot
-        if testFile == nil { capsule.showThinking() }
+        if testFile == nil { capsule.showThinking(editing: timing.voiceEdit != nil) }
         Log.w("收尾 \(id.prefix(8)) 时长 \(String(format: "%.1f", secs))s 音量峰值 \(String(format: "%.2f", peakLevel)) 麦克风 \(mic)")
         let frame = message(id, "", true, asrHot.joined(separator: "，"))
         finalFrames[id] = frame
@@ -650,7 +666,10 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     }
 
     private func currentASRHotwords() -> [String] {
-        InputContext.selectASRHotwords(userHotwords: Settings.hotwordList(), context: inputContext)
+        if let cachedASR { return cachedASR }
+        let words = InputContext.selectASRHotwords(userHotwords: Settings.hotwordList(), context: inputContext)
+        cachedASR = words
+        return words
     }
 
     private func send(data: String, final: Bool, preview: [String: Any]? = nil) {
@@ -807,6 +826,10 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         if fixed != text {
             Log.w("按读音换回热词：\(text) → \(fixed)")
             text = fixed
+        }
+        if let edit = started.voiceEdit {
+            runVoiceEdit(edit, command: text, timing: started)
+            return
         }
         let route = "远端完整"
         let ms = started.releaseMilliseconds
@@ -1298,6 +1321,89 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         default:
             if what.hasPrefix("settings:"), let i = Int(what.dropFirst(9)), let tab = SettingsWindow.Tab(rawValue: i) {
                 settingsWindow.show(tab)
+            }
+        }
+    }
+}
+
+private extension AppController {
+    func runVoiceEdit(_ edit: VoiceEdit, command: String, timing: DictationTiming) {
+        let id = timing.id
+        let valid = { [weak self] in
+            guard let self, self.feedbackOwner == id, self.taskId == id.uuidString,
+                  self.phase == .idle, !self.hotkey.paused else { return false }
+            return edit.valid(for: Settings.current)
+        }
+        func stop(_ message: String) {
+            deliveryOrder.finish(id, .notSent)
+            timing.report("edit_cancelled")
+            refreshStatus()
+            if feedbackOwner == id { capsule.show(.note("pencil.slash", message), for: 2.2) }
+        }
+        guard let editor = edit.editor, let source = editor.selectedText else {
+            stop("此选区不支持编辑")
+            return
+        }
+        guard valid() else { stop("选区已变 · 未修改"); return }
+
+        func apply(_ result: String) {
+            timing.finalized()
+            guard result != source else { stop("无需修改"); return }
+            guard result.count <= 3000, editor.acceptsEdit(result) else { stop("结果不适合此选区"); return }
+            deliveryOrder.ready(id) { [weak self] decision in
+                guard let self else { return }
+                guard case let .deliver(destination?) = decision, valid() else { stop("选区已变 · 未修改"); return }
+                timing.pasteSubmitted = DictationTiming.now
+                func posted() {
+                    self.deliveryOrder.finish(id, .unconfirmed)
+                    timing.report("posted")
+                    self.refreshStatus()
+                    // 已提交不等于宿主已接受。仅回读确认，不再尝试第二次投递。
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+                        guard let self, self.feedbackOwner == id else { return }
+                        if editor.containsEdit(result) {
+                            timing.report("observed")
+                            self.capsule.show(.note("checkmark", "已编辑 · ⌘Z 撤销"), for: 1.4)
+                        } else {
+                            self.capsule.show(.note("pencil", "请核对编辑结果"), for: 2)
+                        }
+                    }
+                }
+                if destination.target.editorHost == nil {
+                    var focus = destination
+                    focus.native = editor
+                    Paster.editSelection(result, destination: focus, validating: valid) { status in
+                        if status == .posted { posted() }
+                        else if status.needsRecovery { stop("选区已变 · 未修改") }
+                    }
+                } else {
+                    // Electron / Flutter 的长文字事件可能截断，沿用听写的串行粘贴。
+                    Paster.paste(result, restore: true, destination: destination, validating: valid,
+                                 measure: { timing.pasteDelivery = $0 }) { status in
+                        if status == .posted { posted() }
+                        else if status.needsRecovery { stop("未能粘贴 · 未修改") }
+                        else if status == .clipboardRestoreFailed {
+                            self.capsule.updatePasteFeedback(status, isCurrent: self.feedbackOwner == id)
+                        }
+                    }
+                }
+            }
+        }
+        switch VoiceEdit.action(command, source: source) {
+        case .stop(let message): stop(message)
+        case .replace(let result): apply(result)
+        case .rewrite(let instruction):
+            guard let service = edit.service else { stop("请检查编辑服务设置"); return }
+            polishing += 1
+            refreshStatus()
+            pendingRewrite = id
+            VoiceEdit.rewrite(instruction, source: source, service: service) { [weak self] result in
+                guard let self else { return }
+                self.polishing -= 1
+                if self.pendingRewrite == id { self.pendingRewrite = nil }
+                self.refreshStatus()
+                guard let result else { stop("改写失败 · 原文已保留"); return }
+                apply(result)
             }
         }
     }

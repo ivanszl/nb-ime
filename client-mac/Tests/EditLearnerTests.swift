@@ -13,7 +13,7 @@ import Foundation
         return String(data: data, encoding: .utf8)!
     }
 
-    static func main() {
+    static func main() throws {
         let c1 = EditLearner.extractCorrection(typed: "打开 Clochat 看一下", final: "打开 ClawChat 看一下")
         check(c1?.wrong == "Clochat" && c1?.right == "ClawChat", "英文局部差异扩展到完整词边界")
 
@@ -46,6 +46,42 @@ import Foundation
 
         let filtered = EditLearner.suggestions(jsonl: jsonl, existingLines: ["Clochat=ClawChat"], ignored: ["idx=>ITX"])
         check(filtered.isEmpty, "已有替换规则和已忽略项不再重复建议")
+
+        let ambiguous = jsonl + "\n" + row("再打开 Clochat 看看", "再打开 Claude 看看")
+        check(!EditLearner.suggestions(jsonl: ambiguous, existingLines: []).contains { $0.wrong == "Clochat" },
+              "存在多个目标词时不建议全局替换")
+        let learned = list[0]
+        check(!EditLearner.canLearn(learned, lines: ["Clochat~=Claude Code"]), "保留已有读音别名")
+        check(!EditLearner.canLearn(learned, lines: ["Clochat=Claude Code"]), "不抢其他强制纠错")
+        check(!EditLearner.canLearn(learned, lines: ["ClawChat=Claude Code"]), "不引入连锁替换")
+        check(!EditLearner.canLearn(.init(wrong: "ClawChat", right: "Claude Code", count: 4),
+                                    lines: ["克劳德~=Claude Code", "克劳~=ClawChat"]), "两种有效专名之间不建立强制替换")
+        for invalid in ["Clo、chat", "Clo,Chat", "Clo/Chat", "Clo=Chat", "Clo\nChat", "Clo~"] {
+            check(!EditLearner.canLearn(.init(wrong: invalid, right: "ClawChat", count: 5), lines: []),
+                  "特殊符号不能生成多条规则 \(invalid)")
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let original = "# 自定义备注\nClaude Code\nClawChat"
+        try original.write(to: url, atomically: true, encoding: .utf8)
+        let change = try EditLearner.learn(learned, at: url)!
+        let saved = try String(contentsOf: url, encoding: .utf8)
+        check(saved == original + "\nClochat=ClawChat\n", "手写注释和热词顺序均保留")
+        let replay = Replace.apply("打开 Clochat", saved.components(separatedBy: .newlines).compactMap(ReplaceRule.parse))
+        check(replay.text == "打开 ClawChat", "确认后实际识别流程采用新规则")
+        let duplicate = try EditLearner.learn(learned, at: url)
+        check(duplicate == nil, "重复点击不产生重复规则")
+        try change.undo()
+        let restored = try String(contentsOf: url, encoding: .utf8)
+        check(restored == original, "撤销精确恢复")
+        try (saved + "Codex\n").write(to: url, atomically: true, encoding: .utf8)
+        do {
+            try change.undo()
+            check(false, "外部修改后撤销必须中止")
+        } catch {
+            let edited = try String(contentsOf: url, encoding: .utf8)
+            check(edited == saved + "Codex\n", "外部修改不被撤销覆盖")
+        }
 
         let merged1 = EditLearner.mergeRule(wrong: "Claw Chat", right: "ClawChat", into: ["Liveware", "Clochat=ClawChat"])
         check(merged1.lines == ["Liveware", "Clochat、Claw Chat=ClawChat"], "同目标词的替换规则自动合并到左侧")

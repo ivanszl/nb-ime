@@ -1,9 +1,8 @@
 import Cocoa
 
-/// 外观页的实景预览舞台：以极淡的桌面色晕与文档占位线条衬底，
+/// 外观页的实景预览舞台：以极淡的桌面色晕衬底，
 /// 让「通透玻璃」的磨砂层次与「极简平面」的 1px 轮廓在设置页里就能一眼分辨。
 private final class PreviewStageView: NSView {
-    var showsFinalText = false { didSet { needsDisplay = true } }
     override var isFlipped: Bool { true }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -16,6 +15,8 @@ private final class PreviewStageView: NSView {
         let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         let b = bounds
         UI.wellBG.setFill()
+        ctx.saveGState()
+        NSBezierPath(roundedRect: b, xRadius: 14, yRadius: 14).addClip()
         b.fill()
 
         // 1. 克制的柔和桌面环境色晕（用来展示毛玻璃实时模糊与透色）
@@ -39,17 +40,7 @@ private final class PreviewStageView: NSView {
             }
         }
 
-        // 2. 极轻的模拟背景文本条，检验浮窗覆盖在文字上方时的对比度与边界
-        let lineColor = dark ? NSColor(white: 1, alpha: 0.055) : NSColor(hex: 0x0F172A, alpha: 0.055)
-        lineColor.setFill()
-        let widths: [CGFloat] = [0.68, 0.52, 0.76, 0.44, 0.62]
-        let startX: CGFloat = 28
-        let maxW = max(0, b.width - startX * 2)
-        for (i, ratio) in widths.enumerated() where i != 1 || !showsFinalText {
-            let y: CGFloat = 24 + CGFloat(i) * 24
-            let rect = NSRect(x: startX, y: y, width: maxW * ratio, height: 6)
-            NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3).fill()
-        }
+        ctx.restoreGState()
     }
 }
 
@@ -88,10 +79,8 @@ final class AppearancePane: Pane {
     private let documentLine = UI.label("", size: 15, weight: .medium, color: .labelColor)
     private let caption = UI.label("", size: 12, color: .secondaryLabelColor)
     private let surface = CapsuleSurface()
-    private let descriptionLabel = UI.label("", size: 12, color: .secondaryLabelColor)
-
-    private var hudPositionControl: NSSegmentedControl?
-    private var hudPositionDetail: NSTextField?
+    private var positionPicker: NSSegmentedControl!
+    private let companionPosition = UI.label("待机停在桌角，听写时跟随光标", size: 12, color: UI.mutedInk)
     private var previewState = PreviewState.listening
     private var previewTimer: Timer?
     private var phase: Float = 0
@@ -99,17 +88,7 @@ final class AppearancePane: Pane {
 
     override func build() {
         let s = Settings.current
-        add(UI.sectionTitle("胶囊皮肤"), after: 6)
-        let skins = CapsuleSkin.allCases
-        let selected = skins.firstIndex(of: s.capsuleSkin) ?? 0
-        add(UI.segmented(skins.map(\.title), selected: selected) { [weak self] index in
-            Settings.current.capsuleSkin = skins[index]
-            self?.applyPreviewState()
-            self?.refresh()
-        }, full: false, after: 8)
-        add(descriptionLabel, after: 14)
-
-        stage.heightAnchor.constraint(equalToConstant: 196).isActive = true
+        stage.heightAnchor.constraint(equalToConstant: 232).isActive = true
         surface.blurWithinWindow = true
         surface.translatesAutoresizingMaskIntoConstraints = false
         stage.addSubview(surface)
@@ -130,32 +109,40 @@ final class AppearancePane: Pane {
         }
         picker.setAccessibilityLabel("听写阶段预览")
         picker.controlSize = .small
+        picker.segmentStyle = .texturedRounded
         picker.translatesAutoresizingMaskIntoConstraints = false
         stage.addSubview(picker)
 
         NSLayoutConstraint.activate([
             surface.centerXAnchor.constraint(equalTo: stage.centerXAnchor),
-            surface.centerYAnchor.constraint(equalTo: stage.centerYAnchor, constant: -14),
+            surface.centerYAnchor.constraint(equalTo: stage.centerYAnchor, constant: -26),
             documentLine.leadingAnchor.constraint(equalTo: stage.leadingAnchor, constant: 28),
             documentLine.topAnchor.constraint(equalTo: stage.topAnchor, constant: 38),
             caption.centerXAnchor.constraint(equalTo: stage.centerXAnchor),
             caption.bottomAnchor.constraint(equalTo: picker.topAnchor, constant: -10),
             picker.centerXAnchor.constraint(equalTo: stage.centerXAnchor),
-            picker.bottomAnchor.constraint(equalTo: stage.bottomAnchor, constant: -12),
+            picker.bottomAnchor.constraint(equalTo: stage.bottomAnchor, constant: -20),
         ])
-        add(GroupView([stage], fill: UI.wellBG), after: 18)
+        add(stage, after: 22)
 
-        add(UI.sectionTitle("显示方式"), after: 8)
-        let posSeg = UI.segmented(["屏幕底部", "跟着光标"], selected: s.hudPosition == "caret" ? 1 : 0) {
+        let skins = CapsuleSkin.allCases
+        let style = UI.segmented(skins.map(\.title), selected: skins.firstIndex(of: s.capsuleSkin) ?? 0) { [weak self] index in
+            Settings.current.capsuleSkin = skins[index]
+            self?.applyPreviewState()
+            self?.refresh()
+        }
+        for (index, skin) in skins.enumerated() { style.setToolTip(skin.detail, forSegment: index) }
+        positionPicker = UI.segmented(["屏幕底部", "跟随光标"], selected: s.hudPosition == "caret" ? 1 : 0) {
             Settings.current.hudPosition = $0 == 1 ? "caret" : "bottom"
         }
-        hudPositionControl = posSeg
-        let posRow = UI.row("提示框位置", "「跟着光标」在无法获取光标的应用中退回屏幕底部", posSeg, detailWidth: 270)
-        hudPositionDetail = ((posRow as? NSStackView)?.arrangedSubviews.first as? NSStackView)?.arrangedSubviews.last as? NSTextField
+        positionPicker.setAccessibilityLabel("提示框位置")
+        positionPicker.toolTip = "无法定位光标时显示在屏幕底部"
+        companionPosition.toolTip = "拖动小幽灵可调整待机位置"
+        let position = UI.hstack([positionPicker!, companionPosition], spacing: 0)
         add(GroupView([
-            posRow,
-            UI.row("说话时显示实时预览", "关闭后只显示收音状态，画面更安静",
-                   UI.toggle(s.streamPreview) { Settings.current.streamPreview = $0 }),
+            UI.row("皮肤", nil, style),
+            UI.row("位置", nil, position),
+            UI.row("实时预览", "说话时显示识别草稿", UI.toggle(s.streamPreview) { Settings.current.streamPreview = $0 }),
         ]), after: 0)
 
         applyPreviewState()
@@ -167,16 +154,15 @@ final class AppearancePane: Pane {
         let companion = Settings.current.capsuleSkin.isPersistentCompanion
         surface.isHidden = previewState == .folded && !companion
         documentLine.stringValue = previewState == .folded ? Self.sample : ""
-        stage.showsFinalText = previewState == .folded
-        documentLine.isHidden = !stage.showsFinalText
+        documentLine.isHidden = previewState != .folded
         switch previewState {
         case .folded:
-            caption.stringValue = companion ? "输入框留下文字，小幽灵回到待机位置。" : "输入框留下文字，胶囊自动收起。"
+            caption.stringValue = companion ? "小幽灵回到桌角" : "输入后自动收起"
             content.reset(to: .idle)
             content.ghostState.idleElapsed = 0
             content.ghostState.opacity = content.ghostState.targetOpacity(for: .idle)
         case .preview:
-            caption.stringValue = "按住说话时，草稿随语音更新。"
+            caption.stringValue = "说话时显示草稿"
             content.reset(to: .listening)
             content.ghostState.opacity = 1.0
             for i in 0..<32 {
@@ -186,7 +172,7 @@ final class AppearancePane: Pane {
             content.setPreview(Self.sample)
             content.freeze()
         case .listening:
-            caption.stringValue = "按住快捷键开始收音。"
+            caption.stringValue = "按住快捷键说话"
             content.reset(to: .listening)
             content.ghostState.opacity = 1.0
             for i in 0..<32 {
@@ -194,13 +180,13 @@ final class AppearancePane: Pane {
                 content.tick()
             }
         case .thinking:
-            caption.stringValue = "松开后定稿，准备送到原输入框。"
+            caption.stringValue = "松开后整理文字"
             content.reset(to: .thinking)
             content.setPreview(Self.sample)
             content.ghostState.opacity = 1.0
             content.freeze()
         case .recovery:
-            caption.stringValue = "打开菜单栏，选「复制未发送结果」即可取回本句。"
+            caption.stringValue = "可从菜单栏找回原句"
             content.reset(to: Capsule.Mode.pasteNotice(.unsupported))
             content.ghostState.opacity = 1
         }
@@ -210,22 +196,9 @@ final class AppearancePane: Pane {
         let skin = Settings.current.capsuleSkin
         surface.skin = skin
         surface.content.ghostOnRight = skin.isPersistentCompanion
-        descriptionLabel.stringValue = skin.detail
-        hudPositionControl?.isEnabled = !skin.isPersistentCompanion
-        hudPositionDetail?.stringValue = skin.isPersistentCompanion
-            ? "待机留在角落，听写时靠近光标；可拖动调整待机位置"
-            : "「跟着光标」在无法获取光标的应用中退回屏幕底部"
-        surface.wantsLayer = true
-        if skin.hasPanelShadow {
-            surface.shadow = NSShadow()
-            surface.layer?.shadowColor = NSColor.black.cgColor
-            surface.layer?.shadowOpacity = skin == .glass ? 0.14 : 0.18
-            surface.layer?.shadowRadius = skin == .intelligence ? 14 : 12
-            surface.layer?.shadowOffset = CGSize(width: 0, height: -4)
-        } else {
-            surface.shadow = nil
-            surface.layer?.shadowOpacity = 0
-        }
+        positionPicker.isHidden = skin.isPersistentCompanion
+        companionPosition.isHidden = !skin.isPersistentCompanion
+        surface.applyCardShadow()
         NSLayoutConstraint.deactivate(sizeConstraints)
         let size = surface.content.desiredSize()
         sizeConstraints = [

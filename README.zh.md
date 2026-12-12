@@ -44,15 +44,21 @@
 > 未来的个人工具不一定是一键安装的成品，而是一份可以交给 AI 的参考上下文。
 
 - **隐私可控，本地自建** — 录音经 SSH 隧道直连局域网显卡机跑识别（`CapsWriter-Offline` + `Qwen3-ASR-1.7B`）和本地 Q4 润色；手动切换 DeepSeek Flash 时也只发送待润色文字，录音始终留在本地。
-- **0.5–0.8 秒稳定输入** — 自适应尾音缩短、首段静音裁剪、前端 128 窗 LRU 编码缓存（长句实省 100–345ms）、`temperature = 0.0` 确定性解码（一致率 100%），以及干净短句直出快路径。
-- **上下文感知与自动学词** — 按下热键时后台读取当前应用类别、窗口标题与光标前文，动态补全技术热词；自动从本机改字日志 `edits.jsonl` 挖掘高频修正并一键入库。
+- **缩短松键后的等待** — 自适应尾音缩短、首段静音裁剪、前端 128 窗 LRU 编码缓存（长句实省 100–345ms）、`temperature = 0.0` 确定性解码（一致率 100%），以及干净短句直出快路径。
+- **上下文感知与自动学词** — 按下热键时后台读取当前应用类别、窗口标题与光标前文，动态补全技术热词；从本机改字记录生成建议，在「热词」调优详情中确认「始终替换」、撤销或忽略。已知专名和有多种改法的词会受到保护。
 - **零依赖原生 AppKit** — 纯 Swift 常驻菜单栏，没有任何第三方依赖，从同心圆角、文字基线到临界阻尼动效逐项打磨。
 
 ---
 
+## 选中文字再说修改要求
+
+在可读取选区的编辑器中选中一段文字，按住听写键，看到「说指令」后说「把 Claude 全部换成 Codex」「精简这段话」或「翻译成英文」，松手写回。可以说「取消」。撤销由原应用的 ⌘Z 提供。关闭「通用」里的「语音编辑选区」后可继续用常规听写覆盖选区。
+
+明确替换在 Mac 完成。自由改写会将选区和指令发给配置的自托管 Q4，不使用 Flash。选区最多 1500 字，编辑器正文最多 32768 个 UTF-16 单元。选区、内容或焦点失效以及改写失败时停止写回。部分自绘控件和远程桌面无法读取选区，若仍显示「正在听」，会按普通听写处理。
+
 ## 皮肤与界面
 
-提供五款定位清晰的原生皮肤——**小幽灵**（常驻桌角的桌面伴侣：待机半透明可拖动并支持右键呼出完整菜单，按下说话弧线飞至输入光标上方、纯图形表达收音与星轨识别，确认落字后从文字头冲刺到文字尾，绽放薄荷绿 `✓` 涟漪再返航）、**Antigravity**（无波形精简卡片 + 底部四色能量光束）、**AI 流光**（Liquid Glass + 连续轨道光学边光）、**通透玻璃**（原生 `NSVisualEffectView` 实时磨砂 + 方向性菲涅尔高光边）与 **极简平面**（1px 精密轮廓 + 微雕波形与呼吸红点），配合全新侧栏式极简设置窗口与实景预览舞台。
+提供五款定位清晰的原生皮肤——**小幽灵**（常驻桌角的桌面伴侣：待机半透明可拖动并支持右键呼出完整菜单，按下说话弧线飞至输入光标上方、纯图形表达收音与星轨识别，确认落字后从文字头冲刺到文字尾，绽放薄荷绿 `✓` 涟漪再返航）、**Antigravity**（无波形精简卡片 + 随音量扩散的拱形光晕）、**AI 流光**（Liquid Glass + 连续轨道光学边光）、**通透玻璃**（原生 `NSVisualEffectView` 实时磨砂 + 方向性菲涅尔高光边）与 **极简平面**（1px 精密轮廓 + 微雕波形与呼吸红点），配合全新侧栏式极简设置窗口与实景预览舞台。
 
 <p align="center">
   <picture>
@@ -122,7 +128,7 @@ Mac 客户端负责收音、悬浮预览、本地纠错与焦点校验后的文�
 
 | 模块 | 文件 | 亮点 |
 |---|---|---|
-| 悬浮胶囊与五款皮肤 | [`CapsuleSkin.swift`](client-mac/Sources/CapsuleSkin.swift) · [`Capsule.swift`](client-mac/Sources/Capsule.swift) · [`GhostCompanion.swift`](client-mac/Sources/GhostCompanion.swift) · [`AppearancePane.swift`](client-mac/Sources/AppearancePane.swift) | 常驻**小幽灵**伴侣（60 FPS 二次贝塞尔追焦、字头→字尾写字冲刺、高置信度 Electron/Chromium/Flutter 光标定位、远程桌面静默避让与飞行全程鼠标穿透、待机统一离屏半透明与纯图形状态），以及 `NSGlassEffectView`、底层独立 `NSVisualEffectView`、内缩四色能量光束与 1px 轮廓 |
+| 悬浮胶囊与五款皮肤 | [`CapsuleSkin.swift`](client-mac/Sources/CapsuleSkin.swift) · [`Capsule.swift`](client-mac/Sources/Capsule.swift) · [`GhostCompanion.swift`](client-mac/Sources/GhostCompanion.swift) · [`AppearancePane.swift`](client-mac/Sources/AppearancePane.swift) | 常驻**小幽灵**伴侣（60 FPS 二次贝塞尔追焦、字头→字尾写字冲刺、高置信度 Electron/Chromium/Flutter 光标定位、远程桌面静默避让与飞行全程鼠标穿透、待机统一离屏半透明与纯图形状态），以及 `NSGlassEffectView`、底层独立 `NSVisualEffectView`、拱形收音光晕与 1px 轮廓 |
 | 全局快捷键 | [`Hotkey.swift`](client-mac/Sources/Hotkey.swift) | 基于 `CGEventTap` 同时监听键鼠：单按修饰键、F 键、鼠标侧键（可设两个）；钩子被系统停用后自动重对齐；RustDesk 中单按不透传、组合键完好保留 |
 | 录音与音频前端 | [`Audio.swift`](client-mac/Sources/Audio.swift) · [`AdaptiveTail.swift`](client-mac/Sources/AdaptiveTail.swift) · [`AudioPreprocess.swift`](client-mac/Sources/AudioPreprocess.swift) | 指定麦克风与插拔/唤醒自动恢复、短按防误报无声、自适应尾音、前导静音裁剪（留 150ms 起音）、+12 dB 软限幅 AGC，本地保留最近 20 段 WAV |
 | 流式预览与编码缓存 | [`AppController.swift`](client-mac/Sources/AppController.swift) · [`encoder_cache.py`](server/encoder_cache.py) | 音频单次上传共享给预览与定稿；服务端 128 窗 LRU Mel 缓存让定稿位一致复用预览算过的音频窗 |

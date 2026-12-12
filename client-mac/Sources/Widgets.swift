@@ -1,4 +1,4 @@
-// 设置窗口、引导窗口共用的极简设计系统与小部件：纯净白卡、精密细边框、清晰字阶、键帽与闭包回调。
+// 设置窗口、引导窗口共用的极简设计系统与小部件：分组底色、清晰字阶、键帽与闭包回调。
 
 import Cocoa
 
@@ -7,13 +7,13 @@ enum UI {
         NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light }
     }
 
-    // MARK: 极简工具色板（浅色纯白画布 + 极浅灰侧栏 + 1pt 细边框；深色哑光炭灰）
-    static let windowBG = dynamic(light: .white, dark: NSColor(hex: 0x1C1D21))
-    static let sidebarBG = dynamic(light: NSColor(hex: 0xF9FAFB), dark: NSColor(hex: 0x15161A))
-    static let cardBG = dynamic(light: .white, dark: NSColor(hex: 0x22242A))
+    // MARK: 用相邻表面的明度区分侧栏、画布与分组
+    static let windowBG = dynamic(light: NSColor(hex: 0xF6F7F9), dark: NSColor(hex: 0x1C1D21))
+    static let sidebarBG = dynamic(light: NSColor(hex: 0xEEF0F4), dark: NSColor(hex: 0x15161A))
+    static let cardBG = dynamic(light: .white, dark: NSColor(hex: 0x27292F))
     static let cardBorder = dynamic(light: NSColor(hex: 0xE5E7EB), dark: NSColor(white: 1, alpha: 0.09))
     static let hairline = dynamic(light: NSColor(hex: 0xECEEF2), dark: NSColor(white: 1, alpha: 0.08))
-    static let rowDivider = dynamic(light: NSColor(hex: 0xF1F2F5), dark: NSColor(white: 1, alpha: 0.065))
+    static let rowDivider = dynamic(light: NSColor(hex: 0xE7E9ED), dark: NSColor(white: 1, alpha: 0.065))
     static let wellBG = dynamic(light: NSColor(hex: 0xF6F7F9), dark: NSColor(hex: 0x16181D))
     static let groupBG = dynamic(light: NSColor(hex: 0xF6F7F9), dark: NSColor(white: 1, alpha: 0.05))
     static let groupEdge = cardBorder
@@ -76,22 +76,43 @@ enum UI {
         return s
     }
 
-    /// 一行设置：左边清晰标题（可带灰色副说明），右边控件
-    static func row(_ title: String, _ detail: String? = nil, _ accessory: NSView, detailWidth: CGFloat = 300) -> NSView {
-        var left: [NSView] = [label(title, size: 13, weight: .medium, color: titleInk)]
-        if let detail { left.append(wrapping(detail, size: 11.5, color: mutedInk, width: detailWidth)) }
-        (accessory as? NSControl)?.setAccessibilityLabel(title)
-        let l = vstack(left, spacing: 2.5)
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        let h = hstack([l, spacer, accessory], spacing: 14)
+    // 设置行只保留一个标题，补充信息供悬停和辅助功能读取。
+    static func row(_ title: String, _ detail: String? = nil, _ accessory: NSView) -> NSView {
+        let name = label(title, size: 13)
+        name.setContentCompressionResistancePriority(.required, for: .horizontal)
+        accessory.setAccessibilityLabel(title)
+        accessory.setAccessibilityHelp(detail)
+        let gap = NSView()
+        gap.setContentHuggingPriority(.init(1), for: .horizontal)
+        let row = hstack([name, gap, accessory], spacing: 10)
+        row.toolTip = detail
         if let toggle = accessory as? NSSwitch {
-            let click = NSClickGestureRecognizer(target: toggle, action: #selector(NSControl.performClick(_:)))
-            l.addGestureRecognizer(click)
+            name.addGestureRecognizer(NSClickGestureRecognizer(target: toggle, action: #selector(NSControl.performClick(_:))))
         }
-        h.edgeInsets = NSEdgeInsets(top: 10, left: 16, bottom: 10, right: 16)
-        h.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-        return h
+        row.edgeInsets = NSEdgeInsets(top: 12, left: 18, bottom: 12, right: 18)
+        row.heightAnchor.constraint(greaterThanOrEqualToConstant: 54).isActive = true
+        return row
+    }
+
+    static func disclosure(_ title: String, content: NSView) -> NSButton {
+        content.isHidden = true
+        let button = NSButton(title: title, target: nil, action: nil)
+        button.bezelStyle = .inline
+        button.isBordered = false
+        button.imagePosition = .imageLeading
+        button.font = .systemFont(ofSize: 13, weight: .medium)
+        button.contentTintColor = mutedInk
+        func update(_ b: NSButton) {
+            b.image = NSImage(systemSymbolName: content.isHidden ? "chevron.right" : "chevron.down",
+                              accessibilityDescription: content.isHidden ? "展开" : "收起")
+            b.setAccessibilityExpanded(!content.isHidden)
+        }
+        button.onAction { sender in
+            content.isHidden.toggle()
+            update(sender as! NSButton)
+        }
+        update(button)
+        return button
     }
 
     static func button(_ title: String, primary: Bool = false, _ f: @escaping () -> Void) -> NSButton {
@@ -121,11 +142,11 @@ enum UI {
     }
 }
 
-// MARK: - 极简白卡分组：纯白底 + 1pt 精密细描边 + 行间极淡分隔线
+// MARK: - 设置分组：底色区分层次，分隔线与行标题对齐
 
 final class GroupView: NSView {
     let stack = NSStackView()
-    var fillColor: NSColor = UI.cardBG
+    var fillColor: NSColor = UI.cardBG { didSet { needsDisplay = true } }
 
     init(_ rows: [NSView], fill: NSColor = UI.cardBG) {
         self.fillColor = fill
@@ -157,13 +178,15 @@ final class GroupView: NSView {
         let p = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10)
         fillColor.setFill()
         p.fill()
-        UI.cardBorder.setStroke()
-        p.lineWidth = 1
-        p.stroke()
+        if NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast {
+            NSColor.separatorColor.setStroke()
+            p.lineWidth = 1
+            p.stroke()
+        }
         UI.rowDivider.setFill()
-        for v in stack.arrangedSubviews.dropFirst() where !v.isHidden {
+        for v in stack.arrangedSubviews.filter({ !$0.isHidden }).dropFirst() {
             let y = convert(v.frame, from: stack).minY
-            NSRect(x: 16, y: y, width: max(0, bounds.width - 32), height: 1 / (window?.backingScaleFactor ?? 2)).fill()
+            NSRect(x: 18, y: y, width: max(0, bounds.width - 36), height: 1 / (window?.backingScaleFactor ?? 2)).fill()
         }
     }
 
@@ -209,7 +232,7 @@ final class KeyCap: NSView {
         UI.wellBG.setFill()
         p.fill()
         (recording ? NSColor.controlAccentColor : UI.cardBorder).setStroke()
-        p.lineWidth = 1
+        p.lineWidth = 0.75
         p.stroke()
         let color: NSColor = recording ? .controlAccentColor : UI.titleInk
         let a: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]

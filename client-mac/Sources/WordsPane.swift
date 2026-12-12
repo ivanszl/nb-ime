@@ -5,11 +5,13 @@
 import Cocoa
 
 final class WordsPane: Pane, NSTextFieldDelegate {
-    private let heroCard = NSView()
+    override var scrollsContent: Bool { true }
+    private let heroCard = GroupView([])
     private let heroDot = NSView()
-    private let heroTitle = UI.label("", size: 13.5, weight: .semibold, color: UI.titleInk)
-    private let heroDetail = UI.wrapping("", size: 12, color: UI.mutedInk, width: 340)
-    private let signalLabel = UI.wrapping("", size: 11.5, color: UI.mutedInk, width: 496)
+    private let heroTitle = UI.label("与 Agent 调优", size: 13.5, weight: .semibold, color: UI.titleInk)
+    private let heroDetail = UI.wrapping("根据近期改字记录整理词库", size: 12, color: UI.mutedInk, width: 340)
+    private let suggestions = UI.vstack([], spacing: 8)
+    private var undoLearning: EditLearner.Learning?
     private var copyButton: NSButton!
     private var recordButton: NSButton!
     private var copyResetWork: DispatchWorkItem?
@@ -27,9 +29,6 @@ final class WordsPane: Pane, NSTextFieldDelegate {
 
     private static let accentBlue = UI.dynamic(light: NSColor(hex: 0x1A73E8), dark: NSColor(hex: 0x669DF6))
     private static let dueBG = UI.dynamic(light: NSColor(hex: 0xF7FAFF), dark: NSColor(hex: 0x1E2534))
-    private static let dueBorder = UI.dynamic(light: NSColor(hex: 0xC6DCFF), dark: NSColor(hex: 0x669DF6, alpha: 0.34))
-    private static let calmBG = UI.cardBG
-    private static let calmBorder = UI.cardBorder
 
     override func build() {
         buildHero()
@@ -50,7 +49,7 @@ final class WordsPane: Pane, NSTextFieldDelegate {
             openFile,
         ], spacing: 8)
         header.edgeInsets = NSEdgeInsets(top: 0, left: 2, bottom: 0, right: 0)
-        add(header, after: 8)
+
 
         listScroll.drawsBackground = false
         listScroll.hasVerticalScroller = true
@@ -60,16 +59,23 @@ final class WordsPane: Pane, NSTextFieldDelegate {
         listDoc.frame = NSRect(x: 0, y: 0, width: SettingsWindow.inner - 2, height: 254)
         listDoc.onDeleteTerm = { [weak self] term in self?.deleteTerm(term) }
         listScroll.documentView = listDoc
-        add(GroupView([listScroll]), after: 12)
 
-        quickInput.placeholderString = "临时加词（回车存入，自动去重；大多时候交给 Agent 维护即可）"
+
+        quickInput.placeholderString = "输入新词，按回车添加"
         quickInput.font = .systemFont(ofSize: 12.5)
         quickInput.bezelStyle = .roundedBezel
         quickInput.controlSize = .regular
         quickInput.delegate = self
         let addBtn = UI.button("添加") { [weak self] in self?.commitQuickAdd() }
         addBtn.controlSize = .regular
-        add(UI.hstack([quickInput, addBtn], spacing: 8), after: 0)
+        let input = UI.hstack([quickInput, addBtn], spacing: 8)
+        add(input, after: 22)
+        let list = GroupView([listScroll])
+        let library = UI.vstack([header, list], spacing: 12)
+        header.widthAnchor.constraint(equalTo: library.widthAnchor).isActive = true
+        list.widthAnchor.constraint(equalTo: library.widthAnchor).isActive = true
+        add(UI.disclosure("管理词库", content: library), full: false, after: 14)
+        add(library, after: 0)
 
         buildToast()
         reloadAll()
@@ -90,16 +96,13 @@ final class WordsPane: Pane, NSTextFieldDelegate {
     // MARK: - Agent 迭代卡
 
     private func buildHero() {
-        heroCard.wantsLayer = true
-        heroCard.layer?.cornerRadius = 11
-        heroCard.layer?.borderWidth = 1
-
         heroDot.wantsLayer = true
         heroDot.layer?.cornerRadius = 4
+        heroDot.layer?.backgroundColor = UI.mutedInk.cgColor
         heroDot.widthAnchor.constraint(equalToConstant: 8).isActive = true
         heroDot.heightAnchor.constraint(equalToConstant: 8).isActive = true
 
-        copyButton = UI.button("复制迭代提示词", primary: true) { [weak self] in self?.copyTuningPrompt() }
+        copyButton = UI.button("复制调优提示词", primary: true) { [weak self] in self?.copyTuningPrompt() }
         recordButton = UI.button("调优记录") {
             let url = FileManager.default.fileExists(atPath: Tuning.recordURL.path)
                 ? Tuning.recordURL
@@ -112,29 +115,24 @@ final class WordsPane: Pane, NSTextFieldDelegate {
         let left = UI.vstack([titleRow, heroDetail], spacing: 4)
         let gap = NSView()
         gap.setContentHuggingPriority(.init(1), for: .horizontal)
-        let right = UI.vstack([copyButton, recordButton], spacing: 6, align: .trailing)
-        let top = UI.hstack([left, gap, right], spacing: 12)
-        top.alignment = .top
+        let top = UI.hstack([left, gap, copyButton], spacing: 12)
+        top.alignment = .centerY
 
-        signalLabel.isHidden = true
-        let scope = UI.label("仅计入已开启改字记录、且能在输入框中核对的句子。", size: 11.5, color: .secondaryLabelColor)
-        let content = UI.vstack([top, scope, signalLabel], spacing: 8)
-        content.edgeInsets = NSEdgeInsets(top: 14, left: 16, bottom: 14, right: 16)
-        content.translatesAutoresizingMaskIntoConstraints = false
-        heroCard.addSubview(content)
-        NSLayoutConstraint.activate([
-            content.leadingAnchor.constraint(equalTo: heroCard.leadingAnchor),
-            content.trailingAnchor.constraint(equalTo: heroCard.trailingAnchor),
-            content.topAnchor.constraint(equalTo: heroCard.topAnchor),
-            content.bottomAnchor.constraint(equalTo: heroCard.bottomAnchor),
-            top.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -32),
-        ])
+        suggestions.isHidden = true
+        let details = UI.vstack([suggestions, recordButton], spacing: 10)
+        let content = UI.vstack([top, UI.disclosure("调优详情", content: details), details], spacing: 14)
+        content.edgeInsets = NSEdgeInsets(top: 20, left: 16, bottom: 20, right: 16)
+        heroCard.add(content)
+        top.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -32).isActive = true
     }
 
     private var heroRefreshScheduled = false
+    private var heroLoaded = false
+    private var refreshAgain = false
 
     private func refreshHero() {
-        guard view.window?.isVisible == true || heroTitle.stringValue.isEmpty, !heroRefreshScheduled else { return }
+        guard view.window?.isVisible == true || !heroLoaded else { return }
+        guard !heroRefreshScheduled else { refreshAgain = true; return }
         heroRefreshScheduled = true
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let st = Tuning.status()
@@ -142,36 +140,71 @@ final class WordsPane: Pane, NSTextFieldDelegate {
                 guard let self else { return }
                 self.heroRefreshScheduled = false
                 self.applyHero(st)
+                if self.refreshAgain {
+                    self.refreshAgain = false
+                    self.refreshHero()
+                }
             }
         }
     }
 
     private func applyHero(_ st: Tuning.Status) {
-        heroTitle.stringValue = st.headline
-        heroDetail.stringValue = st.detail
-        heroCard.layer?.backgroundColor = (st.isDue ? Self.dueBG : Self.calmBG).cgColor
-        heroCard.layer?.borderColor = (st.isDue ? Self.dueBorder : Self.calmBorder).cgColor
+        heroLoaded = true
+        heroTitle.stringValue = st.isDue ? "建议与 Agent 调优" : "与 Agent 调优"
+        heroTitle.toolTip = st.headline
+        heroDetail.stringValue = "听写 \(st.inputs) 句 · 手动修改 \(st.edited) 句"
+        heroDetail.toolTip = st.detail
+        heroCard.fillColor = st.isDue ? Self.dueBG : UI.cardBG
         heroDot.layer?.backgroundColor = (st.isDue ? Self.accentBlue : UI.green).cgColor
 
-        if st.topSignals.isEmpty {
-            signalLabel.isHidden = true
-        } else {
-            let attr = NSMutableAttributedString(
-                string: "高频改字线索：",
-                attributes: [.font: NSFont.systemFont(ofSize: 11.5, weight: .medium), .foregroundColor: NSColor.secondaryLabelColor]
-            )
-            for (i, sig) in st.topSignals.enumerated() {
-                if i > 0 {
-                    attr.append(NSAttributedString(string: "   ·   ", attributes: [.font: NSFont.systemFont(ofSize: 11.5), .foregroundColor: NSColor.tertiaryLabelColor]))
-                }
-                attr.append(NSAttributedString(string: sig.wrong, attributes: [.font: NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular), .foregroundColor: LexiconStyle.wrong]))
-                attr.append(NSAttributedString(string: " → ", attributes: [.font: NSFont.systemFont(ofSize: 11.5), .foregroundColor: NSColor.tertiaryLabelColor]))
-                attr.append(NSAttributedString(string: sig.right, attributes: [.font: NSFont.monospacedSystemFont(ofSize: 11.5, weight: .semibold), .foregroundColor: LexiconStyle.right]))
-                attr.append(NSAttributedString(string: " (\(sig.count))", attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.tertiaryLabelColor]))
-            }
-            signalLabel.attributedStringValue = attr
-            signalLabel.isHidden = false
+        for row in suggestions.arrangedSubviews {
+            suggestions.removeArrangedSubview(row)
+            row.removeFromSuperview()
         }
+        suggestions.isHidden = st.topSignals.isEmpty
+        if !st.topSignals.isEmpty {
+            heroDetail.stringValue += " · \(st.topSignals.count) 条纠错建议"
+        }
+        for item in st.topSignals {
+            let text = "\(item.wrong) → \(item.right)　\(item.count) 次"
+            let summary = UI.wrapping(text, size: 12, color: UI.titleInk, width: 310)
+            summary.widthAnchor.constraint(equalToConstant: 310).isActive = true
+            let accept = UI.button("始终替换") { [weak self] in self?.resolve(item, learn: true) }
+            let dismiss = UI.button("忽略") { [weak self] in self?.resolve(item, learn: false) }
+            accept.controlSize = .small
+            dismiss.controlSize = .small
+            accept.toolTip = "所有应用中，将「\(item.wrong)」替换为「\(item.right)」"
+            accept.setAccessibilityLabel(accept.toolTip)
+            dismiss.setAccessibilityLabel("忽略建议 \(text)")
+            suggestions.addArrangedSubview(UI.hstack([summary, accept, dismiss], spacing: 8))
+        }
+    }
+
+    private func resolve(_ item: EditLearner.Suggestion, learn: Bool) {
+        do {
+            if learn {
+                guard let change = try EditLearner.learn(item, at: Settings.hotwordsURL) else {
+                    showToast("词库有冲突，未添加替换", canUndo: false)
+                    refreshLexicon()
+                    return
+                }
+                undoLearning = change
+                undoLines = nil
+                refreshLexicon()
+                showToast("已学习「\(item.right)」")
+            } else {
+                try EditLearner.ignore(item)
+                refreshHero()
+                showToast("已忽略这条建议", canUndo: false)
+            }
+        } catch {
+            showToast("无法保存，请检查文件权限", canUndo: false)
+        }
+    }
+
+    private func refreshLexicon() {
+        Settings.reloadHotwords()
+        NotificationCenter.default.post(name: .hotwordsChanged, object: nil)
     }
 
     private func copyTuningPrompt() {
@@ -179,7 +212,7 @@ final class WordsPane: Pane, NSTextFieldDelegate {
         Log.w("从设置页复制了 Agent 调优提示词")
         copyButton.title = "已复制 · 粘给 Agent"
         copyResetWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.copyButton.title = "复制迭代提示词" }
+        let work = DispatchWorkItem { [weak self] in self?.copyButton.title = "复制调优提示词" }
         copyResetWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: work)
     }
@@ -193,7 +226,8 @@ final class WordsPane: Pane, NSTextFieldDelegate {
         var parts = ["\(snap.totalTerms) 个词条"]
         if snap.replacementRuleCount > 0 { parts.append("\(snap.replacementRuleCount) 条替换") }
         if snap.aliasRuleCount > 0 { parts.append("\(snap.aliasRuleCount) 组读音") }
-        lexiconMeta.stringValue = "· " + parts.joined(separator: " · ")
+        lexiconMeta.stringValue = parts[0]
+        lexiconMeta.toolTip = parts.joined(separator: " · ")
 
         if snap.needsCleanup {
             let issueCount = snap.redundantCount + snap.invalidLines.count
@@ -209,6 +243,7 @@ final class WordsPane: Pane, NSTextFieldDelegate {
         let before = Settings.hotwordLines()
         let after = HotwordLexicon.normalize(before, dropInvalid: false)
         guard after != before else { return }
+        undoLearning = nil
         undoLines = before
         Settings.saveHotwords(after)
         showToast("已合并重复项（\(before.count) 行 → \(after.count) 行）")
@@ -218,6 +253,7 @@ final class WordsPane: Pane, NSTextFieldDelegate {
         let before = Settings.hotwordLines()
         let after = HotwordLexicon.removing(term: term, from: before)
         guard after != before else { return }
+        undoLearning = nil
         undoLines = before
         Settings.saveHotwords(after)
         showToast("已移除「\(term)」")
@@ -233,6 +269,7 @@ final class WordsPane: Pane, NSTextFieldDelegate {
             showToast("「\(res.addedTerm ?? raw)」已在词库中", canUndo: false)
             return
         }
+        undoLearning = nil
         undoLines = before
         Settings.saveHotwords(res.lines)
         showToast("已加入「\(res.addedTerm ?? raw)」")
@@ -284,6 +321,13 @@ final class WordsPane: Pane, NSTextFieldDelegate {
 
     private func performUndo() {
         toast.isHidden = true
+        if let change = undoLearning {
+            undoLearning = nil
+            do { try change.undo() }
+            catch { showToast("词库已变化或不可写，未撤销", canUndo: false) }
+            refreshLexicon()
+            return
+        }
         guard let prev = undoLines else { return }
         undoLines = nil
         Settings.saveHotwords(prev)

@@ -1,6 +1,6 @@
-// 录音提示 A：屏幕底部的胶囊。跟音量跳的波形（或能量光束）、计时、没听到声音、识别中、已输入、没听清、连不上。
+// 录音提示 A：屏幕底部的胶囊。跟音量跳的波形（或光晕）、计时、没听到声音、识别中、已输入、没听清、连不上。
 // 开了流式预览时，第一段文字回来后胶囊向上展开成一块，实时显示文字（design/mockup.html 2.1 节）。
-// 四款皮肤：Antigravity（精简卡片 + 底部四色能量光束）、AI 流光（Liquid Glass + 轨道光场）、
+// 皮肤：小幽灵、Antigravity（精简卡片 + 全幅拱形光晕）、AI 流光（Liquid Glass + 轨道光场）、
 // 通透玻璃（真实底层磨砂 + 菲涅尔高光边）、极简平面（1px 精密轮廓 + 微雕比例）。
 // 出现与展开采用临界阻尼平滑过渡（零过冲抖动），消失时保持形态轻盈微移淡出。
 
@@ -44,6 +44,17 @@ final class Capsule {
 
     private let panel: NSPanel
     private let surface = CapsuleSurface()
+    private final class ShadowHost: NSView {
+        static let margin: CGFloat = 32
+        override func layout() {
+            super.layout()
+            let x = min(Self.margin, bounds.width / 2)
+            let y = min(Self.margin, bounds.height / 2)
+            subviews.first?.frame = bounds.insetBy(dx: x, dy: y)
+        }
+    }
+    private let shadowHost = ShadowHost()
+    private var shadowMargin: CGFloat { panel.contentView === shadowHost ? ShadowHost.margin : 0 }
     private var view: CapsuleView { surface.content }
     private var settingsObserver: NSObjectProtocol?
     private var timer: Timer?
@@ -135,7 +146,29 @@ final class Capsule {
         view.onContextMenu = { [weak self] in self?.onContextMenu?() }
     }
 
+    // 系统非矩形窗口阴影会附加深色轮廓。给预览同款投影留出透明空间，
+    // 只在鼠标穿透时使用，避免扩大切换麦克风提示的命中范围。
+    private func syncShadow() {
+        let custom = surface.skin == .antigravity && !view.hasSwitchButton
+        panel.hasShadow = surface.skin.hasPanelShadow && !custom
+        guard custom != (panel.contentView === shadowHost) else { return }
+        if custom {
+            panel.contentView = shadowHost
+            shadowHost.wantsLayer = true
+            shadowHost.addSubview(surface)
+            surface.autoresizingMask = []
+            shadowHost.needsLayout = true
+            surface.applyCardShadow()
+        } else {
+            surface.removeFromSuperview()
+            surface.clearCardShadow()
+            surface.autoresizingMask = [.width, .height]
+            panel.contentView = surface
+        }
+    }
+
     private func syncPanelMouseEvents() {
+        syncShadow()
         if view.hasSwitchButton {
             panel.ignoresMouseEvents = false
         } else if surface.skin.isPersistentCompanion {
@@ -151,7 +184,6 @@ final class Capsule {
         let changed = surface.skin != skin
         if changed {
             surface.skin = skin
-            panel.hasShadow = skin.hasPanelShadow
         }
         if skin.isPersistentCompanion {
             view.ghostOnRight = Settings.current.companionAnchorX >= 0.5
@@ -210,7 +242,8 @@ final class Capsule {
 
     // MARK: 对外
 
-    func showListening() {
+    func showListening(editing: Bool = false) {
+        view.isEditingSelection = editing
         clearAction()
         hideWork?.cancel()
         cancelGhostFlight(clearDock: false)
@@ -264,7 +297,8 @@ final class Capsule {
         resize(animated: ghostFlight == nil)
     }
 
-    func showThinking() {
+    func showThinking(editing: Bool = false) {
+        view.isEditingSelection = editing
         clearAction()
         view.ghostState.wake()
         view.mode = .thinking
@@ -276,7 +310,12 @@ final class Capsule {
 
     func updatePasteFeedback(_ status: PasteStatus, isCurrent: Bool, canShowNotice: Bool = true) {
         guard isCurrent else { return }
-        if status == .posted || (!canShowNotice && status.needsRecovery) {
+        // 发键不等于落字。仅在宿主确认后使用正在淡出的原窗口，不重开面板。
+        if status == .observed, !visible, panel.isVisible, view.mode == .thinking {
+            view.markDelivered()
+        } else if status == .observed, view.skin == .ghost, view.mode == .idle {
+            view.ghostState.triggerDone()
+        } else if status == .posted || (!canShowNotice && status.needsRecovery) {
             if view.mode == .thinking || view.mode == Mode.pasteNotice(.waitingForFocus) { hide() }
         } else if canShowNotice, let notice = Mode.pasteNotice(status) {
             show(notice, for: status == .waitingForFocus ? AppController.focusWait + 0.5 : 3)
@@ -611,6 +650,10 @@ final class Capsule {
     }
 
     private func frame(for size: NSSize) -> NSRect {
+        cardFrame(for: size).insetBy(dx: -shadowMargin, dy: -shadowMargin)
+    }
+
+    private func cardFrame(for size: NSSize) -> NSRect {
         if surface.skin.isPersistentCompanion {
             let center = ghostFlight != nil ? currentGhostCenter() : (ghostDockCenter ?? ghostHomeCenter())
             return NSRect(origin: panelOrigin(forGhostCenter: center, size: size), size: size)
@@ -637,6 +680,12 @@ final class Capsule {
                 c.timingFunction = Self.easeOutExpo
                 panel.animator().setFrame(target, display: true)
             } completionHandler: { [weak self] in self?.panel.invalidateShadow() }
+        } else if visible && shadowMargin > 0 && !reduceMotion {
+            // 新一轮收音可能打断上一轮的尺寸动画，替换旧动画，防止其回写旧尺寸。
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0
+                panel.animator().setFrame(target, display: true)
+            }
         } else {
             panel.setFrame(target, display: true)
             panel.invalidateShadow()
@@ -653,7 +702,7 @@ final class Capsule {
             panel.setFrame(entryFrame, display: true)
             panel.orderFrontRegardless()
             NSAnimationContext.runAnimationGroup { c in
-                c.duration = reduceMotion ? 0.12 : 0.24
+                c.duration = reduceMotion ? 0.10 : 0.16
                 c.timingFunction = Self.easeOutExpo
                 panel.animator().setFrame(target, display: true)
                 panel.animator().alphaValue = 1
@@ -693,6 +742,13 @@ final class CapsuleView: NSView {
     var mode = Capsule.Mode.listening {
         didSet {
             if oldValue != mode {
+                delivered = false
+                fromListening = oldValue == .listening && mode == .thinking
+                if mode == .thinking {
+                    if oldValue != .listening { halo = .resting }
+                } else {
+                    halo = AntigravityHalo()
+                }
                 modeChangedAt = ProcessInfo.processInfo.systemUptime
             }
             needsDisplay = true
@@ -700,6 +756,7 @@ final class CapsuleView: NSView {
     }
     // 「没听到声音」只在按下以后一直没出过人声时提示；说过话以后句间停顿不算
     var target: Float = 0 { didSet { if target > 0 { heard = true } } }
+    private var halo = AntigravityHalo()
     private var level: Float = 0
     private var hist = [Float](repeating: 0, count: 80)
     private var frame_ = 0
@@ -713,8 +770,25 @@ final class CapsuleView: NSView {
     private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     var skin = CapsuleSkin.intelligence {
-        didSet { previewHeight = 0; needsDisplay = true }
+        didSet {
+            if oldValue != skin { halo = mode == .thinking ? .resting : AntigravityHalo() }
+            previewHeight = 0
+            needsDisplay = true
+        }
     }
+    var isEditingSelection = false {
+        didSet { listeningLabel = isEditingSelection ? "说指令" : "正在听" }
+    }
+    var thinkingLabel: String { isEditingSelection ? "编辑中" : "识别中" }
+    private var fromListening = false
+    private(set) var delivered = false
+
+    func markDelivered() {
+        guard mode == .thinking else { return }
+        delivered = true
+        needsDisplay = true
+    }
+
     var listeningLabel = "正在听" { didSet { needsDisplay = true } }
     var ghostState = GhostState()
     var ghostOnRight = false { didSet { needsLayout = true; needsDisplay = true } }
@@ -744,7 +818,7 @@ final class CapsuleView: NSView {
     }
 
     static let maxLines = 3
-    static let red = NSColor(hex: 0xff453a), green = NSColor(hex: 0x30d158), orange = NSColor(hex: 0xff9f0a)
+    static let red = NSColor(hex: 0xff453a)
 
     override var isFlipped: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { skin.isPersistentCompanion }
@@ -775,7 +849,7 @@ final class CapsuleView: NSView {
 
     private var ghostShowsBubble: Bool {
         guard skin == .ghost else { return false }
-        if expanded { return true }
+        if expanded || (isEditingSelection && (mode == .listening || mode == .thinking)) { return true }
         if case .note = mode { return true }
         return false
     }
@@ -903,9 +977,12 @@ final class CapsuleView: NSView {
         frame_ = 0
         heard = false
         frozen = nil
+        halo = self.mode == .thinking ? .resting : AntigravityHalo()
         level = 0
         target = 0
         hist = hist.map { _ in 0 }
+        delivered = false
+        fromListening = false
         modeChangedAt = 0
         clearPreview()
     }
@@ -946,6 +1023,11 @@ final class CapsuleView: NSView {
         // 快攻慢放非对称平滑：开口瞬间跟手抬起，音节回落柔和带阻尼。
         let coeff: Float = target > level ? 0.56 : 0.18
         level += (target - level) * coeff
+        if skin == .antigravity && mode == .listening {
+            halo.tick(target: target, dt: dt)
+        } else if skin == .antigravity && mode == .thinking {
+            halo.settle(dt: dt, reduceMotion: reduceMotion)
+        }
         if !preview.isEmpty {
             let height = textHeight(previewLayoutWidth())
             previewHeight = (reduceMotion || previewHeight == 0) ? height : previewHeight + (height - previewHeight) * 0.24
@@ -1004,15 +1086,15 @@ final class CapsuleView: NSView {
             return 0
         case .listening:
             if quiet { return width(Self.quietText, skin.messageFont) + 10 + tW }
-            if skin == .antigravity { return width(listeningLabel, skin.messageFont) + 16 + tW }
+            if skin == .antigravity || isEditingSelection { return width(listeningLabel, skin.messageFont) + 16 + tW }
             let gap: CGFloat = skin == .minimal ? 8 : 10
             return skin.waveWidth + gap + tW
         case .thinking:
             if skin == .antigravity {
-                return width("识别中", skin.messageFont) + 16 + tW
+                return width(thinkingLabel, skin.messageFont) + 16 + tW
             }
             let dotsW: CGFloat = skin == .minimal ? 18 : 22
-            return width("识别中", skin.messageFont) + 9 + dotsW + 12 + tW
+            return width(thinkingLabel, skin.messageFont) + 9 + dotsW + 12 + tW
         case .done(let n):
             return ceil(pairedText("已输入", "\(n) 字").size().width) + (skin == .ghost ? 18 : 0)
         case .miss:
@@ -1048,6 +1130,8 @@ final class CapsuleView: NSView {
     }
 
     private func stateFadeAlpha() -> CGFloat {
+        // 收音与识别共用一张卡片，切换时计时和徽标保持可见。
+        if skin == .antigravity && mode == .thinking { return 1 }
         guard !reduceMotion, modeChangedAt > 0 else { return 1 }
         let dt = ProcessInfo.processInfo.systemUptime - modeChangedAt
         if dt >= 0.14 { return 1 }
@@ -1062,6 +1146,7 @@ final class CapsuleView: NSView {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         let b = bounds
         let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+            || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
 
         if skin == .ghost {
             drawGhostMode(ctx, b, reduceTransparency: reduceTransparency)
@@ -1114,27 +1199,14 @@ final class CapsuleView: NSView {
         case .idle:
             break
         case .listening:
-            if skin == .antigravity {
-                drawAntigravityMicBadge(ctx, badge)
-            } else if skin == .minimal {
-                drawMinimalSignalDot(ctx, badge)
-            } else {
-                if skin == .intelligence {
-                    drawRadialHalo(ctx, center: CGPoint(x: badge.midX, y: badge.midY),
-                                   innerRadius: badge.width * 0.42,
-                                   outerRadius: badge.width / 2 + 2.5 + CGFloat(level) * 3.2,
-                                   color: Self.red,
-                                   peakAlpha: CGFloat(0.26 + level * 0.22))
-                }
-                fillBadge(badge, Self.red, symbol: "mic.fill")
-            }
+            drawListeningBadge(ctx, badge)
 
             drawTime(cy, b)
 
             if quiet {
                 drawText(Self.quietText, skin.messageFont, ink, x: x, cy: cy)
-            } else if skin == .antigravity {
-                // Antigravity 移除波形图，由底部四色能量光束独担音量动态反馈；展开时状态字降为次要灰阶，视线聚焦文字。
+            } else if skin == .antigravity || isEditingSelection {
+                // Antigravity 移除波形图，由全幅拱形光晕独担音量动态反馈；展开时状态字降为次要灰阶，视线聚焦文字。
                 let labelFont = isExpanded ? skin.smallFont : skin.messageFont
                 let labelColor = isExpanded ? secondaryInk : ink
                 drawText(listeningLabel, labelFont, labelColor, x: x, cy: cy)
@@ -1145,18 +1217,15 @@ final class CapsuleView: NSView {
         case .thinking:
             if skin == .intelligence { drawShimmer(ctx, b, now) }
             if skin == .antigravity {
-                fillBadge(badge, google.blue.withAlphaComponent(darkAppearance ? 0.14 : 0.08), symbol: nil)
-                drawAntigravitySpinner(ctx, badge, now)
-                drawText("识别中", skin.messageFont, ink, x: x, cy: cy)
+                drawProcessingBadge(ctx, badge, now)
+                drawText(delivered ? (isEditingSelection ? "已编辑" : "已输入") : thinkingLabel, isExpanded ? skin.smallFont : skin.messageFont,
+                         isExpanded ? secondaryInk : ink, x: x, cy: cy)
             } else {
-                if skin != .minimal {
-                    fillBadge(badge, ink.withAlphaComponent(darkAppearance ? 0.10 : 0.08), symbol: nil)
-                }
-                drawSpinner(ctx, badge, now)
-                x += drawText("识别中", skin.messageFont, ink, x: x, cy: cy) + 9
+                drawProcessingBadge(ctx, badge, now)
+                x += drawText(delivered ? (isEditingSelection ? "已编辑" : "已输入") : thinkingLabel, skin.messageFont, ink, x: x, cy: cy) + 9
                 let dotSize: CGFloat = skin == .minimal ? 3.2 : 3.8
                 let dotStep: CGFloat = skin == .minimal ? 6.5 : 7.5
-                for i in 0..<3 {
+                for i in 0..<3 where !delivered {
                     let phase = (now.timeIntervalSinceReferenceDate - Double(i) * 0.14).truncatingRemainder(dividingBy: 1)
                     let normPhase = phase < 0 ? phase + 1 : phase
                     let lift = reduceMotion ? 0 : (normPhase < 0.42 ? sin(normPhase / 0.42 * .pi) : 0)
@@ -1169,31 +1238,19 @@ final class CapsuleView: NSView {
             drawTime(cy, b)
 
         case .done(let n):
-            if skin == .antigravity {
-                fillBadge(badge, google.green.withAlphaComponent(darkAppearance ? 0.20 : 0.13), symbol: "checkmark", tint: google.green)
-            } else if skin == .minimal {
-                fillBadge(badge, .clear, symbol: "checkmark", tint: Self.green)
-            } else {
-                fillBadge(badge, Self.green, symbol: "checkmark")
-            }
+            drawSymbol("checkmark", in: badge, tint: darkAppearance ? NSColor(hex: 0x78D79D) : NSColor(hex: 0x147643))
             drawAttributed(pairedText("已输入", "\(n) 字"), x: x, cy: cy)
 
         case .miss:
-            fillBadge(badge, ink.withAlphaComponent(skin == .antigravity ? 0.08 : 0.12), symbol: "questionmark", tint: ink)
+            drawSymbol("questionmark", in: badge, tint: ink)
             drawText("没听清，再说一次", skin.messageFont, ink, x: x, cy: cy)
 
         case .offline:
-            if skin == .antigravity {
-                fillBadge(badge, google.yellow.withAlphaComponent(darkAppearance ? 0.22 : 0.18), symbol: "wifi.slash", tint: darkAppearance ? google.yellow : NSColor(hex: 0xB06000))
-            } else if skin == .minimal {
-                fillBadge(badge, .clear, symbol: "wifi.slash", tint: Self.orange)
-            } else {
-                fillBadge(badge, Self.orange, symbol: "wifi.slash")
-            }
+            drawSymbol("wifi.slash", in: badge, tint: darkAppearance ? NSColor(hex: 0xFFD477) : NSColor(hex: 0x955000))
             drawAttributed(pairedText("连不上识别服务", "正在重试"), x: x, cy: cy)
 
         case .note(let sym, let t):
-            fillBadge(badge, ink.withAlphaComponent(skin == .antigravity ? 0.08 : 0.12), symbol: sym, tint: ink)
+            drawSymbol(sym, in: badge, tint: ink)
             drawText(t, skin.messageFont, ink, x: x, cy: cy)
         }
 
@@ -1202,50 +1259,26 @@ final class CapsuleView: NSView {
 
     // MARK: - 徽章与文字绘制
 
-    private func fillBadge(_ r: NSRect, _ color: NSColor, symbol: String?, tint: NSColor = .white) {
-        if skin != .minimal && color.alphaComponent > 0 {
-            color.setFill()
-            NSBezierPath(ovalIn: r).fill()
-        }
-        guard let symbol else { return }
-        let symbolTint: NSColor = (skin == .minimal && tint == .white) ? .labelColor : tint
-        let pointSize: CGFloat = skin == .minimal ? 11 : (skin == .intelligence ? 13 : 12.5)
-        let cfg = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold).applying(.init(paletteColors: [symbolTint]))
+    private func drawSymbol(_ symbol: String, in r: NSRect, tint: NSColor) {
+        let pointSize: CGFloat = skin == .minimal ? 11 : 14
+        let cfg = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .medium).applying(.init(paletteColors: [tint]))
         guard let img = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(cfg) else { return }
         let s = img.size
-        img.draw(in: NSRect(x: r.midX - s.width / 2, y: r.midY - s.height / 2, width: s.width, height: s.height),
+        let scale = window?.backingScaleFactor ?? 1
+        let x = ((r.midX - s.width / 2) * scale).rounded() / scale
+        let y = ((r.midY - s.height / 2) * scale).rounded() / scale
+        img.draw(in: NSRect(x: x, y: y, width: s.width, height: s.height),
                  from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-    }
-
-    private func drawAntigravityMicBadge(_ ctx: CGContext, _ badge: NSRect) {
-        drawRadialHalo(ctx, center: CGPoint(x: badge.midX, y: badge.midY),
-                       innerRadius: badge.width * 0.36,
-                       outerRadius: badge.width / 2 + 2.5 + CGFloat(level) * 2.5,
-                       color: google.blue,
-                       peakAlpha: CGFloat(level) * (darkAppearance ? 0.26 : 0.20))
-        fillBadge(badge, google.blue.withAlphaComponent(darkAppearance ? 0.18 : 0.11), symbol: "mic.fill", tint: google.blue)
     }
 
     /// 极简平面收音状态：一颗克制的呼吸信号红点，余光 0.1 秒可辨识在录音。
     private func drawMinimalSignalDot(_ ctx: CGContext, _ badge: NSRect) {
         let center = CGPoint(x: badge.midX, y: badge.midY)
         let pulse: CGFloat = reduceMotion ? 1.0 : (0.85 + CGFloat(level) * 0.35)
-        let haloR = 5.0 * pulse
+        let radius = 3.4 * pulse
         ctx.saveGState()
-        ctx.setFillColor(Self.red.withAlphaComponent(0.22).cgColor)
-        ctx.fillEllipse(in: CGRect(x: center.x - haloR, y: center.y - haloR, width: haloR * 2, height: haloR * 2))
-        let coreR: CGFloat = 3.1
         ctx.setFillColor(Self.red.cgColor)
-        ctx.fillEllipse(in: CGRect(x: center.x - coreR, y: center.y - coreR, width: coreR * 2, height: coreR * 2))
-        ctx.restoreGState()
-    }
-
-    private func drawRadialHalo(_ ctx: CGContext, center: CGPoint, innerRadius: CGFloat, outerRadius: CGFloat, color: NSColor, peakAlpha: CGFloat) {
-        guard peakAlpha > 0.01, outerRadius > innerRadius else { return }
-        let colors = [color.withAlphaComponent(peakAlpha).cgColor, color.withAlphaComponent(0).cgColor] as CFArray
-        guard let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) else { return }
-        ctx.saveGState()
-        ctx.drawRadialGradient(g, startCenter: center, startRadius: innerRadius, endCenter: center, endRadius: outerRadius, options: [])
+        ctx.fillEllipse(in: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
         ctx.restoreGState()
     }
 
@@ -1264,7 +1297,12 @@ final class CapsuleView: NSView {
 
     private func drawTime(_ cy: CGFloat, _ b: NSRect) {
         let s = formattedTime()
-        let color: NSColor = (skin == .glass || skin == .antigravity) ? secondaryInk : NSColor.labelColor.withAlphaComponent(0.65)
+        let color: NSColor
+        if skin == .antigravity && (mode == .listening || mode == .thinking) {
+            color = darkAppearance ? NSColor(hex: 0xD4DEEC) : NSColor(hex: 0x394555)
+        } else {
+            color = (skin == .glass || skin == .antigravity) ? secondaryInk : NSColor.labelColor.withAlphaComponent(0.65)
+        }
         let a: [NSAttributedString.Key: Any] = [.font: skin.timeFont, .foregroundColor: color]
         let size = (s as NSString).size(withAttributes: a)
         (s as NSString).draw(at: NSPoint(x: b.width - skin.trailingInset - size.width, y: cy - size.height / 2), withAttributes: a)
@@ -1335,112 +1373,67 @@ final class CapsuleView: NSView {
         ctx.addPath(rimPath.copy(strokingWithWidth: 1, lineCap: .round, lineJoin: .round, miterLimit: 1))
         ctx.clip()
         let rimColors: [CGColor] = darkAppearance
-            ? [NSColor(white: 1, alpha: 0.36).cgColor, NSColor(white: 1, alpha: 0.13).cgColor, NSColor(white: 1, alpha: 0.06).cgColor]
-            : [NSColor(white: 1, alpha: 0.88).cgColor, NSColor(hex: 0x0F172A, alpha: 0.10).cgColor, NSColor(hex: 0x0F172A, alpha: 0.16).cgColor]
+            ? [NSColor(white: 1, alpha: 0.21).cgColor, NSColor(white: 1, alpha: 0.08).cgColor, NSColor(white: 1, alpha: 0.04).cgColor]
+            : [NSColor(white: 1, alpha: 0.58).cgColor, NSColor(hex: 0x0F172A, alpha: 0.05).cgColor, NSColor(hex: 0x0F172A, alpha: 0.08).cgColor]
         if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: rimColors as CFArray, locations: [0, 0.48, 1]) {
             ctx.drawLinearGradient(grad, start: CGPoint(x: 0, y: 0), end: CGPoint(x: 0, y: b.height), options: [])
         }
         ctx.restoreGState()
     }
 
-    /// Antigravity：极淡顶部光泽、居中内缩四色能量光束（唯一音量指示）与轻盈外描边。
+    /// 让系统窗口阴影界定卡片，收音和识别共用同一片光晕。
     private func drawAntigravityChrome(_ ctx: CGContext, _ b: NSRect) {
-        let p = google
         ctx.saveGState()
-        let clipPath = CGPath(roundedRect: b, cornerWidth: skin.radius, cornerHeight: skin.radius, transform: nil)
-        ctx.addPath(clipPath)
+        ctx.addPath(CGPath(roundedRect: b, cornerWidth: skin.radius, cornerHeight: skin.radius, transform: nil))
         ctx.clip()
-
-        // 顶部极轻光泽，增强悬浮卡片质感
-        let glossTop = darkAppearance ? NSColor(white: 1, alpha: 0.07).cgColor : NSColor(white: 1, alpha: 0.85).cgColor
-        let glossEnd = NSColor(white: 1, alpha: 0).cgColor
-        if let gloss = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [glossTop, glossEnd] as CFArray, locations: [0, 1]) {
-            ctx.drawLinearGradient(gloss, start: CGPoint(x: 0, y: 0), end: CGPoint(x: 0, y: 10), options: [])
+        if mode == .listening || mode == .thinking {
+            let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+            halo.draw(ctx, in: b, dark: darkAppearance, expanded: expanded || highContrast, reduceMotion: reduceMotion)
         }
-
-        // 底部内缩悬浮四色能量光束（远离 14pt 圆角，绝不被边角硬切）
-        let barPad = skin.radius + 2
-        let maxBarW = max(28, b.width - barPad * 2)
-        let nowSec = Date().timeIntervalSinceReferenceDate
-
-        switch mode {
-        case .listening, .thinking:
-            let ratio: CGFloat
-            let barH: CGFloat
-            let beamAlpha: CGFloat
-            let bloomH: CGFloat
-            let bloomAlpha: CGFloat
-            if mode == .thinking {
-                ratio = reduceMotion ? 0.52 : (0.48 + 0.16 * CGFloat(sin(nowSec * 2.4)))
-                barH = 1.8
-                beamAlpha = 0.88
-                bloomH = 7.0
-                bloomAlpha = darkAppearance ? 0.16 : 0.11
-            } else {
-                let v = CGFloat(level)
-                ratio = 0.28 + v * 0.72
-                barH = 1.5 + v * 1.1
-                beamAlpha = 0.42 + v * 0.56
-                bloomH = 4.0 + v * 8.0
-                bloomAlpha = darkAppearance ? (0.06 + v * 0.22) : (0.04 + v * 0.15)
-            }
-            let barW = maxBarW * ratio
-            let bx = (b.width - barW) / 2
-            let by = b.height - barH - 2.0
-
-            // 1) 极轻底部向上漫反射柔晕，强化声音触感
-            let bloomColors = [p.blue.withAlphaComponent(bloomAlpha).cgColor, p.blue.withAlphaComponent(0).cgColor] as CFArray
-            if let bloomGrad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: bloomColors, locations: [0, 1]) {
-                ctx.saveGState()
-                ctx.clip(to: CGRect(x: max(0, bx - 8), y: b.height - bloomH - 3, width: min(b.width, barW + 16), height: bloomH + 3))
-                ctx.drawLinearGradient(bloomGrad,
-                                       start: CGPoint(x: b.midX, y: b.height),
-                                       end: CGPoint(x: b.midX, y: b.height - bloomH - 3),
-                                       options: [])
-                ctx.restoreGState()
-            }
-
-            // 2) 圆润胶囊端点四色光谱光束
-            let barRect = CGRect(x: bx, y: by, width: barW, height: barH)
-            let barPath = CGPath(roundedRect: barRect, cornerWidth: barH / 2, cornerHeight: barH / 2, transform: nil)
-            let phase = reduceMotion ? 0 : CGFloat((nowSec * 0.38).truncatingRemainder(dividingBy: 1))
-            let shift = phase * barW
-            let colors = [p.blue, p.red, p.yellow, p.green, p.blue, p.red].map {
-                $0.withAlphaComponent(beamAlpha).cgColor
-            } as CFArray
-            if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: nil) {
-                ctx.saveGState()
-                ctx.addPath(barPath)
-                ctx.clip()
-                ctx.drawLinearGradient(gradient,
-                                       start: CGPoint(x: bx - barW + shift, y: barRect.midY),
-                                       end: CGPoint(x: bx + barW + shift, y: barRect.midY),
-                                       options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-                ctx.restoreGState()
-            }
-
-        case .done:
-            let barW = max(24, b.width * 0.28)
-            let barRect = NSRect(x: (b.width - barW) / 2, y: b.height - 3.6, width: barW, height: 1.6)
-            p.green.withAlphaComponent(0.75).setFill()
-            NSBezierPath(roundedRect: barRect, xRadius: 0.8, yRadius: 0.8).fill()
-
-        case .offline:
-            let barW = max(24, b.width * 0.28)
-            let barRect = NSRect(x: (b.width - barW) / 2, y: b.height - 3.6, width: barW, height: 1.6)
-            p.yellow.withAlphaComponent(0.82).setFill()
-            NSBezierPath(roundedRect: barRect, xRadius: 0.8, yRadius: 0.8).fill()
-
-        case .idle, .miss, .note:
-            break
+        // 顶部柔光向内消散，避免在文字下方或四周形成硬线。
+        let light = NSColor(white: 1, alpha: darkAppearance ? 0.12 : 0.46)
+        let colors = [light.cgColor, light.withAlphaComponent(0).cgColor] as CFArray
+        if let sheen = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
+            ctx.drawLinearGradient(sheen, start: .zero, end: CGPoint(x: 0, y: 6), options: [])
         }
         ctx.restoreGState()
+    }
 
-        // 1pt 柔细外描边
-        let rim = NSBezierPath(roundedRect: b.insetBy(dx: 0.5, dy: 0.5), xRadius: skin.radius - 0.5, yRadius: skin.radius - 0.5)
-        p.border.setStroke()
-        rim.lineWidth = 1
-        rim.stroke()
+    private func drawListeningBadge(_ ctx: CGContext, _ badge: NSRect) {
+        if skin == .antigravity {
+            drawSymbol("mic.fill", in: badge, tint: darkAppearance ? NSColor(hex: 0xB9DCFF) : NSColor(hex: 0x124EAB))
+        } else if skin == .minimal {
+            drawMinimalSignalDot(ctx, badge)
+        } else {
+            drawSymbol("mic.fill", in: badge, tint: darkAppearance ? NSColor(hex: 0xFF928C) : NSColor(hex: 0xC83232))
+        }
+    }
+
+    /// 保持图标中心固定，仅在收音直接转入识别时交叠两帧内容。
+    private func drawProcessingBadge(_ ctx: CGContext, _ badge: NSRect, _ now: Date) {
+        if delivered {
+            drawSymbol("checkmark", in: badge, tint: textInk)
+            return
+        }
+        let elapsed = ProcessInfo.processInfo.systemUptime - modeChangedAt
+        let t = fromListening && !reduceMotion ? CGFloat(min(1, max(0, elapsed / 0.15))) : 1
+        let blend = t * t * (3 - 2 * t)
+        func layer(_ opacity: CGFloat, _ draw: () -> Void) {
+            guard opacity > 0 else { return }
+            ctx.saveGState()
+            ctx.setAlpha(opacity)
+            ctx.translateBy(x: badge.midX, y: badge.midY)
+            let scale = 0.72 + 0.28 * opacity
+            ctx.scaleBy(x: scale, y: scale)
+            ctx.translateBy(x: -badge.midX, y: -badge.midY)
+            draw()
+            ctx.restoreGState()
+        }
+        layer(1 - blend) { drawListeningBadge(ctx, badge) }
+        layer(blend) {
+            if skin == .antigravity { drawAntigravitySpinner(ctx, badge, now) }
+            else { drawSpinner(ctx, badge, now) }
+        }
     }
 
     /// Antigravity 识别中：四色轨道旋转弧。
@@ -1454,7 +1447,9 @@ final class CapsuleView: NSView {
         for (i, color) in google.spectrum.enumerated() {
             let start = baseAngle + CGFloat(i) * (.pi / 2) + 0.18
             let end = start + (.pi / 2) - 0.40
-            ctx.setStrokeColor(color.cgColor)
+            // 四色弧直接叠在光晕上，向文字色偏移以保留明暗对比。
+            let stroke = color.blended(withFraction: darkAppearance ? 0.24 : 0.34, of: google.ink) ?? color
+            ctx.setStrokeColor(stroke.cgColor)
             ctx.addArc(center: c, radius: radius, startAngle: start, endAngle: end, clockwise: false)
             ctx.strokePath()
         }
@@ -1498,7 +1493,7 @@ final class CapsuleView: NSView {
 
     private func drawIntelligenceIdleRim(_ b: NSRect) {
         let rim = NSBezierPath(roundedRect: b.insetBy(dx: 0.5, dy: 0.5), xRadius: max(0, skin.radius - 0.5), yRadius: max(0, skin.radius - 0.5))
-        (darkAppearance ? NSColor(white: 1, alpha: 0.16) : NSColor(hex: 0x0F172A, alpha: 0.10)).setStroke()
+        (darkAppearance ? NSColor(white: 1, alpha: 0.09) : NSColor(hex: 0x0F172A, alpha: 0.05)).setStroke()
         rim.lineWidth = 1
         rim.stroke()
     }
@@ -1515,7 +1510,7 @@ final class CapsuleView: NSView {
         let lobeRadius = max(b.width * 0.56, b.height * 1.15)
         let space = CGColorSpaceCreateDeviceRGB()
 
-        for (width, alpha) in [(CGFloat(7.5), CGFloat(0.10)), (3.2, 0.22), (1.25, 0.78)] {
+        for (width, alpha) in [(CGFloat(7.5), CGFloat(0.09)), (3.2, 0.16), (0.85, 0.55)] {
             ctx.saveGState()
             let rect = b.insetBy(dx: width / 2, dy: width / 2)
             let radius = max(0, skin.radius - width / 2)
@@ -1581,6 +1576,9 @@ final class CapsuleView: NSView {
                 if area.height > 2, area.width > 40 {
                     drawPreview(ctx, in: area, layoutWidth: previewLayoutWidth())
                 }
+            } else if isEditingSelection && (mode == .listening || mode == .thinking) {
+                drawText(mode == .thinking ? thinkingLabel : listeningLabel, skin.messageFont, textInk,
+                         x: bubble.minX + 14, cy: bubble.midY)
             } else if case .note(_, let t) = mode {
                 drawText(t, skin.messageFont, textInk, x: bubble.minX + 14, cy: bubble.midY)
             }
