@@ -123,6 +123,10 @@ enum Polish {
         let determiner = DeterminerRestart.apply(raw, hotwords: hotwords)
         let spelling = Spelling.apply(determiner.text, hotwords: hotwords)
         let (text, dropped) = dropRestarts(spelling.text, hotwords: hotwords)
+        // 引文里的重复也可能是用户要讨论的原话。不能等模型返回后才保护。
+        if text != raw && !PolishFidelity.preservesQuotes(raw, text) {
+            return Prepared(text: raw, note: "", preserved: SentenceRestart.anchors(raw))
+        }
         let note = determiner.kept.map { "收掉指示词重说，保留「\($0)」，" }.joined()
             + spelling.corrections.map { "按释字纠正「\($0.name)」→「\($0.correctedName)」（\($0.explanation)），" }.joined()
             + dropped.map { "删了重说「\($0)」，" }.joined()
@@ -294,7 +298,8 @@ enum Polish {
         }
         guard protected(raw) == protected(out), identifiers(raw) == identifiers(out) else { return false }
         func passes(_ checked: String) -> Bool {
-            problem(raw: raw, out: checked, clean: clean, hotwords: hotwords, preserving: preserving) == nil
+            // 前句参考有独立的同音替换和删除约束，不使用普通听写的改口例外。
+            basicProblem(raw: raw, out: checked, clean: clean, hotwords: hotwords, preserving: preserving) == nil
         }
         let a = content(raw), b = content(out)
         let kept = align(a, b)
@@ -333,19 +338,39 @@ enum Polish {
     /// 不能用的理由；能用就是 nil
     static func problem(raw: String, out: String, clean: Level, hotwords: [String], preserving: [String] = []) -> String? {
         guard !out.isEmpty else { return "空的" }
+        if raw == out { return nil }
+        guard PolishFidelity.preservesQuotes(raw, out) else { return "改动了引用原话" }
+        // 仅对原文能唯一重建且与输出完全吻合的更正，改用重建后的参照文本。
+        let reference = clean == .off ? raw : PolishFidelity.correctedReference(raw, out) ?? raw
+        if let why = basicProblem(raw: reference, out: out, clean: clean, hotwords: hotwords,
+                                  preserving: preserving, original: raw) {
+            return why
+        }
+        return PolishFidelity.problem(reference, out, clean: clean)
+    }
+
+    private static func protectedProblem(raw: String, out: String, preserving: [String]) -> String? {
         // 不只查 contains：另一处同名短语不能掩盖此处被删，数量也必须保留。
         if preserving.contains(where: {
             out.components(separatedBy: $0).count < raw.components(separatedBy: $0).count
         }) { return "删了本机修正后必须保留的文字" }
         let names = englishNames(raw), after = englishNames(out)
         if names.contains(where: { after[$0.key, default: 0] < $0.value }) { return "改了或删了 Claw/Cloud" }
+        return nil
+    }
+
+    private static func basicProblem(raw: String, out: String, clean: Level, hotwords: [String],
+                                     preserving: [String], original: String? = nil) -> String? {
+        guard !out.isEmpty else { return "空的" }
+        let source = original ?? raw
+        if let why = protectedProblem(raw: source, out: out, preserving: preserving) { return why }
         let identifiers = technicalIdentifiers(raw)
         if !identifiers.isEmpty && identifiers != technicalIdentifiers(out) { return "改动了技术标识" }
         let a = content(raw), b = content(out)
         let kept = align(a, b)
         // 只许删字。长句许补一两个字：识别出的半截词（「每个用的产」）模型会补成「每个用户使用的产品」
         if b.count - kept.count > (a.count >= 40 ? 2 : 0) { return "加了或改了字" }
-        if let lost = hotwords.first(where: { raw.localizedCaseInsensitiveContains($0) && !out.localizedCaseInsensitiveContains($0) }) {
+        if let lost = hotwords.first(where: { source.localizedCaseInsensitiveContains($0) && !out.localizedCaseInsensitiveContains($0) }) {
             return "丢了热词 \(lost)"
         }
         let runs = deletedRuns(a, kept)

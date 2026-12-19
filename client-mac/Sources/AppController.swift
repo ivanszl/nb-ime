@@ -39,7 +39,8 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     private var inputContext = InputContext.empty { didSet { cachedASR = nil } }
     private var pending: [Float] = []
     private var recordingConnectionLost = false
-    private var pendingRewrite: UUID?
+    private var pendingEdit: UUID?
+    private var editChoiceTimer: Timer?
     private var peakLevel: Float = 0
     private var showingMicWarning = false
     private var switchAfterRelease: InputDevice?
@@ -189,6 +190,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     }
 
     func applicationWillTerminate(_ n: Notification) {
+        cancelPendingEdit()
         Paster.restoreClipboardBeforeExit()
         recorder.shutdown()
         mediaDuck.shutdown()
@@ -265,6 +267,8 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     private func settingsChanged() {
         hotkey.cancelRepeat()
         let s = Settings.current
+        if !s.trackEdits { edits.finish() }
+        if !s.voiceEditing || s.connectionKey != connKey { cancelPendingEdit() }
         if !s.canReferencePreviousSentence || s.connectionKey != connKey { previousSentence.clear() }
         if s.connectionKey != connKey {
             Log.w("连接设置改了 → \(s.url)")
@@ -332,6 +336,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             Log.w("按下时上一次还停在 \(phase)（\(String(format: "%.0f", stuck)) 秒了），先收掉")
             cancelRecording("上一次没收尾")
         }
+        cancelPendingEdit()
         guard client.connected else {
             previousSentence.clear()
             feedbackOwner = nil
@@ -345,14 +350,6 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         switchAfterRelease = nil
         mediaDuck.begin(enabled: Settings.current.pauseMedia)
         edits.finish()   // 又要说下一句了，上一句改成什么样就按现在的记
-        // 新的一轮会使旧选区失效，不让尚未返回的改写占住投递队列。
-        if let pendingRewrite {
-            deliveryOrder.finish(pendingRewrite, .skipped)
-            self.pendingRewrite = nil
-        }
-        for timing in releasedAt.values where timing.voiceEdit != nil {
-            deliveryOrder.finish(timing.id, .skipped)
-        }
         let round = beginTiming(pressed: down)
         startTime = Date().timeIntervalSince1970
         adaptiveTail.reset()
@@ -932,7 +929,10 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
                       timing: DictationTiming? = nil, recognized: String? = nil, join: Bool = false,
                       source: DeliverySource = .initial,
                       validating: RetypeAction.Valid? = nil, beforePosting: (() -> Bool)? = nil) {
-        if timing == nil { previousSentence.clear() }
+        if timing == nil {
+            edits.finish()
+            previousSentence.clear()
+        }
         let valid = { destination?.matchesCurrent() == true && validating?() != false }
         let supported = destination != nil
         let replay = testFile != nil
@@ -941,6 +941,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         var savedPending = false
         var writeStarted = false
         var postedText = entry.text
+        var observation: EditWatcher.PasteObservation?
         func finishOrder(_ result: DictationDeliveryOrder.Outcome) {
             guard !orderFinished, let timing else { return }
             orderFinished = true
@@ -964,6 +965,12 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             var usedClipboard = false
             Paster.paste(postedText, restore: Settings.current.restoreClipboard, destination: destination, validating: {
                 valid() && (writeStarted || beforePosting?() != false)
+            }, observe: {
+                // 排队结束、实际发键前取原框快照。重输和选区编辑不建立新的听写样本。
+                guard source == .initial, let destination, recognized != nil,
+                      let check = EditWatcher.pasteObservation(for: postedText, at: destination) else { return nil }
+                observation = check
+                return check.matches
             }, confirmed: { value, caret in
                 outcome = .confirmed(value: value, caret: caret)
                 guard self.previousSentence.round == owner, Settings.current.canReferencePreviousSentence,
@@ -1020,11 +1027,11 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
                 finishOrder(outcome)
                 if !replay { History.markDelivery(entry.id, .confirmed) }
                 timing?.report("observed", console: replay)
-                self.lastPostedText = postedText
-                if !replay, let recognized, self.feedbackOwner == owner {
-                    if Settings.current.trackEdits, let focus = destination?.element {
+                // 新一轮按下即更新 taskId，越过长按阈值才更新反馈归属。
+                if !replay, let recognized, self.feedbackOwner == owner, self.taskId == owner.uuidString {
+                    if Settings.current.trackEdits, let observation {
                         self.edits.start(.init(recognized: recognized, typed: postedText, app: entry.app,
-                                               audio: entry.audio, seconds: entry.seconds), at: focus)
+                                               audio: entry.audio, seconds: entry.seconds), verified: observation)
                     }
                     self.onboarding.heard(entry.text)
                 }
@@ -1057,7 +1064,10 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         m.onPause = { [weak self] in
             guard let self else { return }
             self.hotkey.paused.toggle()
-            if self.hotkey.paused { self.previousSentence.clear() }
+            if self.hotkey.paused {
+                self.previousSentence.clear()
+                self.cancelPendingEdit()
+            }
             Log.w(self.hotkey.paused ? "暂停语音输入" : "恢复语音输入")
             if self.hotkey.paused, self.phase != .idle { self.cancelRecording("暂停") }
             self.refreshStatus()
@@ -1265,7 +1275,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     private func runEditTest(_ typed: String) {
         EditLog.dryRun = true
         let app = NSWorkspace.shared.frontmostApplication?.localizedName ?? ""
-        edits.start(.init(recognized: typed, typed: typed, app: app, audio: nil, seconds: 0))
+        edits.startTest(.init(recognized: typed, typed: typed, app: app, audio: nil, seconds: 0))
         let secs = arg("--seconds").flatMap(Double.init) ?? 8
         DispatchQueue.main.asyncAfter(deadline: .now() + secs) {
             self.edits.finish()
@@ -1327,14 +1337,53 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
 }
 
 private extension AppController {
+    func clearEditChoices() {
+        editChoiceTimer?.invalidate()
+        editChoiceTimer = nil
+        hotkey.hitsEditChoices = nil
+        if capsule.hasEditChoices && feedbackOwner != pendingEdit { capsule.hide() }
+    }
+
+    // 新按键（包括短按）立即让旧选区失效。候选、排队投递和迟到的识别/模型结果共用同一个轮次。
+    func cancelPendingEdit() {
+        func discard(_ id: UUID) {
+            deliveryOrder.finish(id, .skipped)
+            if feedbackOwner == id {
+                feedbackOwner = nil
+                capsule.hide()
+            }
+        }
+        if let pendingEdit {
+            clearEditChoices()
+            self.pendingEdit = nil
+            discard(pendingEdit)
+        }
+        for (key, timing) in releasedAt where timing.voiceEdit != nil {
+            releasedAt[key] = nil
+            finalFrames[key] = nil
+            taskAudio[key] = nil
+            taskMeta[key] = nil
+            taskContext[key] = nil
+            taskASRHotwords[key] = nil
+            plainOf[key] = nil
+            retryClients.removeValue(forKey: key)?.stop()
+            discard(timing.id)
+        }
+    }
+
     func runVoiceEdit(_ edit: VoiceEdit, command: String, timing: DictationTiming) {
         let id = timing.id
+        guard deliveryOrder.contains(id) else { return }
+        pendingEdit = id
         let valid = { [weak self] in
-            guard let self, self.feedbackOwner == id, self.taskId == id.uuidString,
+            guard let self, self.pendingEdit == id, self.feedbackOwner == id, self.taskId == id.uuidString,
                   self.phase == .idle, !self.hotkey.paused else { return false }
             return edit.valid(for: Settings.current)
         }
         func stop(_ message: String) {
+            guard pendingEdit == id else { return }
+            clearEditChoices()
+            pendingEdit = nil
             deliveryOrder.finish(id, .notSent)
             timing.report("edit_cancelled")
             refreshStatus()
@@ -1355,12 +1404,15 @@ private extension AppController {
                 guard case let .deliver(destination?) = decision, valid() else { stop("选区已变 · 未修改"); return }
                 timing.pasteSubmitted = DictationTiming.now
                 func posted() {
+                    if self.pendingEdit == id { self.pendingEdit = nil }
                     self.deliveryOrder.finish(id, .unconfirmed)
                     timing.report("posted")
                     self.refreshStatus()
                     // 已提交不等于宿主已接受。仅回读确认，不再尝试第二次投递。
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
                         guard let self, self.feedbackOwner == id else { return }
+                        // 短按新热键只更新 taskId，不会接管面板。此时需收掉旧的「编辑中」。
+                        guard self.taskId == id.uuidString else { self.capsule.hide(); return }
                         if editor.containsEdit(result) {
                             timing.report("observed")
                             self.capsule.show(.note("checkmark", "已编辑 · ⌘Z 撤销"), for: 1.4)
@@ -1383,28 +1435,58 @@ private extension AppController {
                         if status == .posted { posted() }
                         else if status.needsRecovery { stop("未能粘贴 · 未修改") }
                         else if status == .clipboardRestoreFailed {
-                            self.capsule.updatePasteFeedback(status, isCurrent: self.feedbackOwner == id)
+                            self.capsule.updatePasteFeedback(status, isCurrent: self.feedbackOwner == id && self.taskId == id.uuidString)
                         }
                     }
                 }
             }
         }
-        switch VoiceEdit.action(command, source: source) {
-        case .stop(let message): stop(message)
-        case .replace(let result): apply(result)
-        case .rewrite(let instruction):
+        func resolve(_ action: VoiceEdit.Action) {
+            switch action {
+            case .stop(let message): stop(message)
+            case .replace(let result): apply(result)
+            case .rewrite: stop("改写失败 · 原文已保留")
+            case let .choose(prompt, options):
+                guard (2...5).contains(options.count), Set(options.map(\.label)).count == options.count,
+                      options.allSatisfy({ !$0.label.isEmpty && $0.text.count <= 3000 && editor.acceptsEdit($0.text) }) else {
+                    stop("候选不适合此选区")
+                    return
+                }
+                hotkey.hitsEditChoices = { [weak self] point in self?.capsule.hitsEditChoices(at: point) == true }
+                capsule.showEditChoices(prompt: prompt, labels: options.map(\.label)) { [weak self] index in
+                    guard let self, self.pendingEdit == id else { return }
+                    guard let index, options.indices.contains(index) else { stop("已取消编辑"); return }
+                    guard valid() else { stop("选区已变 · 未修改"); return }
+                    self.clearEditChoices()
+                    self.capsule.showThinking(editing: true)
+                    apply(options[index].text)
+                }
+                let deadline = DictationTiming.now + 60
+                editChoiceTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] timer in
+                    guard let self, self.pendingEdit == id else { timer.invalidate(); return }
+                    if DictationTiming.now >= deadline || !self.capsule.hasEditChoices {
+                        stop("已取消编辑")
+                    } else if !valid() {
+                        stop("选区已变 · 未修改")
+                    }
+                }
+            }
+        }
+        let action = VoiceEdit.action(command, source: source)
+        if case .rewrite(let instruction) = action {
             guard let service = edit.service else { stop("请检查编辑服务设置"); return }
             polishing += 1
             refreshStatus()
-            pendingRewrite = id
-            VoiceEdit.rewrite(instruction, source: source, service: service) { [weak self] result in
+            VoiceEdit.rewrite(instruction, source: source, context: editor.selectionContext, service: service) { [weak self] result in
                 guard let self else { return }
                 self.polishing -= 1
-                if self.pendingRewrite == id { self.pendingRewrite = nil }
                 self.refreshStatus()
-                guard let result else { stop("改写失败 · 原文已保留"); return }
-                apply(result)
+                guard self.pendingEdit == id else { return }
+                guard valid() else { stop("选区已变 · 未修改"); return }
+                resolve(result)
             }
+        } else {
+            resolve(action)
         }
     }
 }

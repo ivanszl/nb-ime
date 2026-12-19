@@ -149,7 +149,7 @@ final class Capsule {
     // 系统非矩形窗口阴影会附加深色轮廓。给预览同款投影留出透明空间，
     // 只在鼠标穿透时使用，避免扩大切换麦克风提示的命中范围。
     private func syncShadow() {
-        let custom = surface.skin == .antigravity && !view.hasSwitchButton
+        let custom = surface.skin == .antigravity && !view.hasSwitchButton && !hasEditChoices
         panel.hasShadow = surface.skin.hasPanelShadow && !custom
         guard custom != (panel.contentView === shadowHost) else { return }
         if custom {
@@ -169,7 +169,7 @@ final class Capsule {
 
     private func syncPanelMouseEvents() {
         syncShadow()
-        if view.hasSwitchButton {
+        if view.hasSwitchButton || hasEditChoices {
             panel.ignoresMouseEvents = false
         } else if surface.skin.isPersistentCompanion {
             // 仅在安静停在老家待机时响应悬停/拖动/右键；说话、追焦、冲刺、返航期间全程鼠标穿透，避免干扰前景应用与远程桌面。
@@ -405,6 +405,32 @@ final class Capsule {
 
     var isExpanded: Bool { view.expanded }
 
+    var hasEditChoices: Bool { view.editChoices != nil }
+
+    // 复用收音时的非激活面板，避免另开窗口改变宿主选区。
+    func showEditChoices(prompt: String, labels: [String], pick: @escaping (Int?) -> Void) {
+        clearAction()
+        cancelGhostFlight(clearDock: false)
+        view.clearPreview()
+        let choices = EditChoices(prompt: prompt, labels: labels, width: max(360, view.skin.expandedWidth))
+        choices.pick = { [weak self, weak choices] index in
+            guard let self, let choices, self.view.editChoices === choices else { return }
+            choices.pick = nil
+            pick(index)
+        }
+        view.editChoices = choices
+        view.addSubview(choices)
+        syncPanelMouseEvents()
+        if !visible { place() }
+        resize(animated: false)
+        present()
+    }
+
+    func hitsEditChoices(at point: NSPoint) -> Bool {
+        visible && hasEditChoices && !panel.ignoresMouseEvents && panel.frame.contains(point)
+            && NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0) == panel.windowNumber
+    }
+
     func hitsMicrophoneButton(at screenPoint: NSPoint) -> Bool {
         guard visible, !panel.ignoresMouseEvents,
               NSWindow.windowNumber(at: screenPoint, belowWindowWithWindowNumber: 0) == panel.windowNumber else { return false }
@@ -412,6 +438,9 @@ final class Capsule {
     }
 
     private func clearAction() {
+        view.editChoices?.pick = nil
+        view.editChoices?.removeFromSuperview()
+        view.editChoices = nil
         view.removeMicrophoneSwitch()
         syncPanelMouseEvents()
     }
@@ -673,15 +702,16 @@ final class Capsule {
         let size = view.desiredSize()
         targetSize = size
         let target = frame(for: size)
-        guard target != panel.frame else { return }
+        // 旧的收起动画还在飞时，目标可能碰巧等于窗口当前大小，候选仍须替换旧动画。
+        guard target != panel.frame || hasEditChoices else { return }
         if animated && visible && !reduceMotion {
             NSAnimationContext.runAnimationGroup { c in
                 c.duration = 0.24
                 c.timingFunction = Self.easeOutExpo
                 panel.animator().setFrame(target, display: true)
             } completionHandler: { [weak self] in self?.panel.invalidateShadow() }
-        } else if visible && shadowMargin > 0 && !reduceMotion {
-            // 新一轮收音可能打断上一轮的尺寸动画，替换旧动画，防止其回写旧尺寸。
+        } else if visible && (shadowMargin > 0 || hasEditChoices) && !reduceMotion {
+            // 收音或打开候选时可能打断上一轮的尺寸动画，替换旧动画，防止其回写旧尺寸。
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0
                 panel.animator().setFrame(target, display: true)
@@ -717,6 +747,17 @@ final class Capsule {
         timerFPS = fps
         let t = Timer(timeInterval: 1.0 / fps, repeats: true) { [weak self] _ in
             guard let self else { return }
+            if let choices = self.view.editChoices {
+                // 等旧的入场和尺寸动画结束并校准，随后停止逐帧更新，候选由按钮响应交互。
+                let target = self.frame(for: self.targetSize)
+                if self.panel.frame != target { self.panel.setFrame(target, display: true) }
+                if ProcessInfo.processInfo.systemUptime - choices.opened > 0.4 {
+                    self.timer?.invalidate()
+                    self.timer = nil
+                    self.timerFPS = 0
+                }
+                return
+            }
             self.stepGhostFlight(dt: 1.0 / fps)
             self.view.tick(dt: 1.0 / fps)
             // 预览换行和静音提示出现时，窗口大小一起平滑变化（飞行中不插队改 frame）。
@@ -734,8 +775,79 @@ final class Capsule {
 
 // MARK: - 胶囊里面画的东西
 
-private final class MicrophoneSwitchButton: NSButton {
+private class CapsuleButton: NSButton {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+// 选项可能是很长的整段替换文字。保留全文和换行，滚动列表时始终可取消。
+fileprivate final class EditChoices: NSView {
+    let opened = ProcessInfo.processInfo.systemUptime
+    var pick: ((Int?) -> Void)?
+    override var isFlipped: Bool { true }
+    private final class List: NSView { override var isFlipped: Bool { true } }
+    private final class Row: CapsuleButton {
+        override var isFlipped: Bool { true }
+        private var hover = false { didSet { needsDisplay = true } }
+        private var text: NSAttributedString {
+            NSAttributedString(string: title, attributes: [.font: NSFont.systemFont(ofSize: 14), .foregroundColor: UI.titleInk])
+        }
+        func height(width: CGFloat) -> CGFloat {
+            let size = NSSize(width: width - 24, height: .greatestFiniteMagnitude)
+            return ceil(text.boundingRect(with: size, options: [.usesLineFragmentOrigin]).height) + 20
+        }
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            trackingAreas.forEach(removeTrackingArea)
+            addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+        }
+        override func mouseEntered(with event: NSEvent) { hover = true }
+        override func mouseExited(with event: NSEvent) { hover = false }
+        override func draw(_ dirty: NSRect) {
+            (hover ? NSColor.controlAccentColor.withAlphaComponent(0.16) : UI.groupBG).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 9, yRadius: 9).fill()
+            text.draw(with: bounds.insetBy(dx: 12, dy: 10), options: [.usesLineFragmentOrigin])
+        }
+    }
+
+    init(prompt: String, labels: [String], width: CGFloat) {
+        super.init(frame: .zero)
+        let cancel = CapsuleButton(title: "取消", target: nil, action: nil)
+        cancel.refusesFirstResponder = true
+        cancel.controlSize = .small
+        cancel.bezelStyle = .rounded
+        cancel.sizeToFit()
+        cancel.onAction { [weak self] _ in self?.pick?(nil) }
+        let title = UI.wrapping(prompt, size: 13, color: UI.titleInk, width: width - cancel.frame.width - 44)
+        title.font = .systemFont(ofSize: 13, weight: .semibold)
+        let header = max(44, ceil(title.intrinsicContentSize.height) + 18)
+        title.frame = NSRect(x: 20, y: (header - title.intrinsicContentSize.height) / 2,
+                             width: title.preferredMaxLayoutWidth, height: title.intrinsicContentSize.height)
+        cancel.setFrameOrigin(NSPoint(x: width - cancel.frame.width - 14, y: (header - cancel.frame.height) / 2))
+        addSubview(title)
+        addSubview(cancel)
+
+        let list = List()
+        let rowWidth = width - 24
+        var y: CGFloat = 0
+        for (index, label) in labels.enumerated() {
+            let row = Row(title: label, target: nil, action: nil)
+            row.refusesFirstResponder = true
+            row.frame = NSRect(x: 0, y: y, width: rowWidth, height: row.height(width: rowWidth))
+            row.onAction { [weak self] _ in self?.pick?(index) }
+            list.addSubview(row)
+            y = row.frame.maxY + 5
+        }
+        list.frame = NSRect(x: 0, y: 0, width: rowWidth, height: y - 5)
+        let scroll = NSScrollView(frame: NSRect(x: 12, y: header, width: rowWidth, height: min(320, list.frame.height)))
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.documentView = list
+        addSubview(scroll)
+        setFrameSize(NSSize(width: width, height: scroll.frame.maxY + 12))
+    }
+    required init?(coder: NSCoder) { fatalError() }
 }
 
 final class CapsuleView: NSView {
@@ -824,11 +936,12 @@ final class CapsuleView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { skin.isPersistentCompanion }
 
     private var switchButton: NSButton?
+    fileprivate var editChoices: EditChoices? { didSet { needsDisplay = true } }
     var hasSwitchButton: Bool { switchButton != nil }
 
     func offerMicrophoneSwitch(_ action: @escaping () -> Void) {
         removeMicrophoneSwitch()
-        let button = MicrophoneSwitchButton(title: "切到内建麦克风", target: nil, action: nil)
+        let button = CapsuleButton(title: "切到内建麦克风", target: nil, action: nil)
         button.bezelStyle = .rounded
         button.controlSize = .small
         button.refusesFirstResponder = true
@@ -877,6 +990,7 @@ final class CapsuleView: NSView {
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
+        if editChoices != nil { return super.hitTest(point) }
         let local = superview.map { convert(point, from: $0) } ?? point
         if let button = switchButton, button.frame.contains(local) {
             return button
@@ -1049,6 +1163,7 @@ final class CapsuleView: NSView {
     }
 
     func desiredSize() -> NSSize {
+        if let editChoices { return editChoices.frame.size }
         if skin == .ghost {
             if !ghostShowsBubble {
                 return NSSize(width: GhostCompanion.slotSize, height: GhostCompanion.slotSize)
@@ -1147,6 +1262,12 @@ final class CapsuleView: NSView {
         let b = bounds
         let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
             || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+
+        if editChoices != nil {
+            UI.cardBG.setFill()
+            NSBezierPath(roundedRect: b, xRadius: skin.radius, yRadius: skin.radius).fill()
+            return
+        }
 
         if skin == .ghost {
             drawGhostMode(ctx, b, reduceTransparency: reduceTransparency)

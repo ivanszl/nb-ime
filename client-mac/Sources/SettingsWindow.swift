@@ -562,7 +562,7 @@ final class GeneralPane: Pane {
             row(.context, "参考上一句", "仅本地 Q4，可核验的「文本编辑」已存文稿或 ChatGPT 网页会话。短句仍直出。",
                    UI.toggle(s.referencePreviousSentence) { Settings.current.referencePreviousSentence = $0 }),
             row(.cleanup, "去口误力度", "清理重复、改口与语气词", clean),
-            row(.editing, "语音编辑选区", "选中文字，按住说「精简这段话」。改写使用 ITX 本地 Q4。",
+            row(.editing, "语音编辑选区", "选中后说新文案或修改要求。ITX 本地 Q4 换词时会参考邻近文字。",
                 UI.toggle(s.voiceEditing) { Settings.current.voiceEditing = $0 }),
             row(.login, "登录时启动", nil, loginSwitch),
         ])

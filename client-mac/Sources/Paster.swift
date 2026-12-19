@@ -627,7 +627,8 @@ final class PasteDelivery {
             if let observation {
                 later(0.08) {
                     guard self.activeLoan?.change == loan.change, self.currentChange() == loan.change,
-                          self.matches(destination, request: request), observation() else { return }
+                          self.matches(destination, request: request), observation(),
+                          self.owns(loan) else { return }
                     request.report?(.observed)
                 }
             }

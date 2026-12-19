@@ -57,6 +57,17 @@ struct NativeTextDelivery: NativeTextDestination {
         return (initial.value as NSString).substring(with: initial.selection)
     }
 
+    // 仅为短选区消歧。从热键按下时的同一快照截取，不扩大 AX 读取范围。
+    var selectionContext: (before: String, after: String) {
+        guard let selectedText, selectedText.count <= 24,
+              let range = Range(initial.selection, in: initial.value) else { return ("", "") }
+        func boundary(_ c: Character) -> Bool { c.isNewline || "。！？!?；;.".contains(c) }
+        let left = initial.value[..<range.lowerBound].suffix(20).reversed().prefix { !boundary($0) }
+        let right = initial.value[range.upperBound...].prefix(20).prefix { !boundary($0) }
+        return (selectedText.first.map(boundary) == true ? "" : String(left.reversed()),
+                selectedText.last.map(boundary) == true ? "" : String(right))
+    }
+
     func selectionUnchanged() -> Bool {
         initial.selection.length > 0 && isFocused() && initial.matches(read())
     }

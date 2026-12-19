@@ -42,21 +42,15 @@ struct EditField {
     }
 
     /// nil 表示发送、清空或锚点消失；调用方结束观察，保留上一次正文。
-    func segment(head: String, tail: String, app: String, latest: String) -> String? {
+    func segment(head: String, tail: String, app: String, latest: String, leading: Int = 0, trailing: Int = 0) -> String? {
         guard !isEmpty(app: app, latest: latest) else { return nil }
         let v = value as NSString
-        var start = 0
-        if !head.isEmpty {
-            let r = v.range(of: head)
-            guard r.location != NSNotFound else { return nil }
-            start = NSMaxRange(r)
-        }
-        var end = v.length
-        if !tail.isEmpty {
-            let r = v.range(of: tail, options: [], range: NSRange(location: start, length: v.length - start))
-            guard r.location != NSNotFound else { return nil }
-            end = r.location
-        }
+        // 锚点可能在同一框出现多次，只认距两端原有的位置。
+        let start = leading + head.utf16.count
+        let end = v.length - trailing - tail.utf16.count
+        guard start <= end,
+              v.substring(with: NSRange(location: leading, length: head.utf16.count)).utf16.elementsEqual(head.utf16),
+              v.substring(with: NSRange(location: end, length: tail.utf16.count)).utf16.elementsEqual(tail.utf16) else { return nil }
         return v.substring(with: NSRange(location: start, length: end - start))
     }
 }

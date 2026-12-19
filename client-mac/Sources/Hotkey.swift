@@ -19,12 +19,16 @@ final class Hotkey {
     var onUp: (() -> Void)?
     var onOtherKey: (() -> Void)?    // 按住热键时又按了别的键
     var hitsLocalButton: ((CGPoint) -> Bool)?
+    // 仅在选区编辑等待选择时设置。非激活浮窗上的点击不会移动原编辑器的光标。
+    var hitsEditChoices: ((CGPoint) -> Bool)?
     var onRepeatPrepare: (() -> Void)?
     var onRepeat: (() -> Void)?
     var tapThreshold: () -> TimeInterval = { 0.3 }
     private(set) var installed = false
     private var tap: CFMachPort?
     private var held = Set<UInt16>()          // 正按着的快捷键
+    // 按下是否被吞与录音是否仍在继续是两件事。暂停、改绑定和录制设置都不能拆散一对事件。
+    private var swallowedMouseDowns = Set<UInt16>()
     private var capture: ((UInt16?) -> Void)?
     private let remoteOption = RemoteOption()
     private let repeatTap: ShortTapRepeat
@@ -138,7 +142,7 @@ final class Hotkey {
             ? Self.mouseBase + UInt16(clamping: event.getIntegerValueField(.mouseEventButtonNumber))
             : UInt16(event.getIntegerValueField(.keyboardEventKeycode))
         let shortcut = !event.flags.intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift]).isEmpty && held.isEmpty
-        if type == .leftMouseDown || type == .rightMouseDown ||
+        if (type == .leftMouseDown && hitsEditChoices?(event.unflippedLocation) != true) || type == .rightMouseDown ||
             (type == .otherMouseDown && !codes.contains(code)) ||
             (type == .keyDown && (!codes.contains(code) || shortcut) && !(code == 179 && codes.contains(63))) {
             inputGeneration &+= 1
@@ -165,6 +169,16 @@ final class Hotkey {
         } else if [.leftMouseDown, .rightMouseDown, .scrollWheel, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged].contains(type) {
             repeatTap.cancel()
         }
+        if type == .otherMouseUp {
+            // 即使当前恰好绑定了这个键，也不能截走已经传给系统的按下所对应的松开。
+            guard swallowedMouseDowns.remove(code) != nil else { return false }
+            if held.contains(code) { press(code, false) }
+            return true
+        }
+        if type == .otherMouseDown {
+            // 上次松开可能发生在钩子停用期间。这次按下（包括远程组合）重新决定去向。
+            swallowedMouseDowns.remove(code)
+        }
         let isOption = event.type == .flagsChanged && [58, 61].contains(Int(event.getIntegerValueField(.keyboardEventKeycode)))
         let routed = remoteOption.route(event, enabled: !paused && capture == nil, codes: codes,
                                         remote: isOption && remote(), hitsLocalButton: hitsLocalButton)
@@ -180,27 +194,26 @@ final class Hotkey {
             // 包括 Option+另一个录音热键：它属于组合键，不吞键，也不另开录音。
             return false
         }
-        let handled = handle(event.type, event)
-        return routed.swallow || handled
-    }
-
-    /// 返回 true 表示吞掉这个事件
-    private func handle(_ type: CGEventType, _ event: CGEvent) -> Bool {
-        guard [.flagsChanged, .keyDown, .keyUp, .otherMouseDown, .otherMouseUp].contains(type) else { return false }
-        if type == .otherMouseDown || type == .otherMouseUp {
-            let code = Self.mouseBase + UInt16(clamping: event.getIntegerValueField(.mouseEventButtonNumber))
+        if type == .otherMouseDown {
             if let capture {
-                guard type == .otherMouseDown else { return true }
+                swallowedMouseDowns.insert(code)
                 self.capture = nil
                 Log.w("录到快捷键 \(Self.keyName(code))")
                 DispatchQueue.main.async { capture(code) }
                 return true
             }
             guard !paused, codes.contains(code) else { return false }
-            let down = type == .otherMouseDown
-            if down != held.contains(code) { press(code, down) }
+            swallowedMouseDowns.insert(code)
+            if !held.contains(code) { press(code, true) }
             return true
         }
+        let handled = handle(event.type, event)
+        return routed.swallow || handled
+    }
+
+    /// 返回 true 表示吞掉这个事件
+    private func handle(_ type: CGEventType, _ event: CGEvent) -> Bool {
+        guard [.flagsChanged, .keyDown, .keyUp].contains(type) else { return false }
         let code = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
         let flags = event.flags.rawValue
         if let capture { return captureKey(type, code, flags, capture) }
@@ -243,7 +256,7 @@ final class Hotkey {
     }
 
     /// 按住的键里，实际已经松开的补一个松开
-    func resync() {
+    func resync(mouseDown: (CGMouseButton) -> Bool = { CGEventSource.buttonState(.hidSystemState, button: $0) }) {
         repeatTap.cancel()
         inputGeneration &+= 1
         let src = CGEventSourceStateID.combinedSessionState
@@ -252,7 +265,9 @@ final class Hotkey {
         for c in held {
             let down: Bool
             if Self.isMouse(c) {
-                down = CGEventSource.buttonState(src, button: CGMouseButton(rawValue: UInt32(c - Self.mouseBase)) ?? .center)
+                // 会话层既可能没收到我们吞掉的按下，也可能仍留着旧按下。只按硬件状态结束录音，
+                // 保留对迟到松开的拦截，不向系统补发可能触发浏览器前进的鼠标事件。
+                down = CGMouseButton(rawValue: UInt32(c - Self.mouseBase)).map(mouseDown) ?? false
             } else if let m = Self.modifierMasks[c] {
                 down = flags & m != 0
             } else {

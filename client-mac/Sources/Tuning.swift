@@ -1,6 +1,6 @@
 // 和 Agent 一起迭代：菜单栏或设置「AI 调优」里点一下，复制一段提示词粘给你的 Agent。
 // Agent 照 docs/tune-with-agent.md 读本机的日志、改字记录、词库和 config.json，
-// 找出反复出现的错与可以精简的规则，先给用户看、同意后再改，每次调完在 tuning.md 末尾记一节（「## 2026-11-01」开头）。
+// 找出反复出现的错与可以精简的规则，先给用户看、同意后再改，调完用含时区的样本截止时刻在 tuning.md 末尾记一节。
 
 import Foundation
 
@@ -37,7 +37,7 @@ enum Tuning {
         }
 
         var detail: String {
-            let start = lastTuned.map { "自" + DateFormatter.localizedString(from: $0, dateStyle: .medium, timeStyle: .none) + "起" } ?? "自首条记录起"
+            let start = lastTuned.map { "自 \(Tuning.timestamp($0)) 起" } ?? "自首条记录起"
             return "\(start) · 可观察输入 \(inputs) 句，其中手动改过 \(edited) 句。"
         }
 
@@ -60,40 +60,48 @@ enum Tuning {
         return d
     }
 
-    /// tuning.md 里最后一节的日期
-    static func lastTuned() -> Date? {
-        guard let text = try? String(contentsOf: recordURL, encoding: .utf8) else { return nil }
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd"
-        return text.split(separator: "\n").reversed().lazy
-            .filter { $0.hasPrefix("## ") }
-            .compactMap { f.date(from: String($0.dropFirst(3).prefix(10))) }
-            .first
+    static func timestamp(_ date: Date) -> String {
+        let iso = ISO8601DateFormatter()
+        iso.timeZone = .current
+        return iso.string(from: date)
     }
 
-    /// 上次调优以后：输入了几次、改过几次（没调过就从头数）
-    static func since(_ date: Date?) -> (inputs: Int, edited: Int) {
-        guard let text = try? String(contentsOf: EditLog.url, encoding: .utf8) else { return (0, 0) }
-        let iso = ISO8601DateFormatter()
-        var inputs = 0, edited = 0
-        for line in text.split(separator: "\n") {
-            guard let row = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { continue }
-            if let date, let t = (row["time"] as? String).flatMap(iso.date), t < date { continue }
-            inputs += 1
-            if row["changed"] as? Bool == true,
-               EditLog.changed(typed: row["typed"] as? String ?? "", final: row["final"] as? String ?? "") { edited += 1 }
+    /// 新标题以含时区的秒级时刻开头。旧日期仍按本地零点解释，损坏的时间戳不可截成日期。
+    static func lastTuned() -> Date? {
+        guard let text = try? String(contentsOf: recordURL, encoding: .utf8) else { return nil }
+        let parser = DateFormatter()
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.timeZone = .current
+        for line in text.split(whereSeparator: \.isNewline).reversed() where line.hasPrefix("## ") {
+            guard let token = line.dropFirst(3).split(whereSeparator: \.isWhitespace).first else { continue }
+            if token.dropFirst(10).first == "T" {
+                guard token.count == 20 || token.count == 25 else { continue }
+                parser.dateFormat = "yyyy-MM-dd'T'HH:mm:ssXXXXX"
+                if let date = parser.date(from: String(token)) { return date }
+            } else {
+                // 旧标题的日期后可直接跟括号或说明。
+                let day = String(token.prefix(10))
+                parser.dateFormat = "yyyy-MM-dd"
+                if let date = parser.date(from: day), parser.string(from: date) == day { return date }
+            }
         }
-        return (inputs, edited)
+        return nil
+    }
+
+    static func since(_ date: Date?, before: Date? = nil, lines: [String] = Settings.hotwordLines()) -> EditLearner.Summary {
+        guard let text = try? String(contentsOf: EditLog.url, encoding: .utf8) else { return .init() }
+        return EditLearner.summary(jsonl: text, existingLines: lines, ignored: EditLearner.loadIgnored(),
+                                   since: date, before: before, minCount: 2, limit: 3)
     }
 
     static func status(now: Date = Date()) -> Status {
         let last = lastTuned()
         let days = last.map { Calendar.current.dateComponents([.day], from: $0, to: now).day ?? 0 }
-        let counts = since(last)
-        let signals = EditLearner.loadSuggestions(since: last, minCount: 2, limit: 3)
-        let lexicon = HotwordLexicon.parse(Settings.hotwordLines())
+        let lines = Settings.hotwordLines()
+        let counts = since(last, before: now, lines: lines)
+        let lexicon = HotwordLexicon.parse(lines)
         return Status(lastTuned: last, daysSinceLast: days, inputs: counts.inputs, edited: counts.edited,
-                      topSignals: signals, lexicon: lexicon)
+                      topSignals: counts.suggestions, lexicon: lexicon)
     }
 
     static func prompt() -> String {
@@ -101,9 +109,7 @@ enum Tuning {
         let data = Settings.dir.path
         let when: String = {
             guard let last = st.lastTuned else { return "还没调过，从头看（共记录可观察输入 \(st.inputs) 句，手动改过 \(st.edited) 句）。" }
-            let f = DateFormatter()
-            f.dateFormat = "yyyy-MM-dd"
-            return "上次调优是 \(f.string(from: last))，之后记录了 \(st.inputs) 句可观察输入，其中 \(st.edited) 句我又手动改过。"
+            return "自 \(timestamp(last)) 起记录了 \(st.inputs) 句可观察输入，其中 \(st.edited) 句我又手动改过。"
         }()
         var extras: [String] = []
         if !st.topSignals.isEmpty {
@@ -128,6 +134,7 @@ enum Tuning {
         - 录音：最近 20 段在 \(data)/recordings，改过字的在 \(EditLog.dir.path)
         - 调优记录：\(recordURL.path)
         \(when)\(extraBlock)
+        本轮调优前先固定样本截止时刻（不含该秒）。完成调优后，用「## 」加该时刻（ISO 8601，精确到秒并含时区）追加记录。单独修代码、打包或安装不推进调优记录。
         """
     }
 }

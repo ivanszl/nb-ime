@@ -67,14 +67,37 @@ enum EditLearner {
     /// 统计 JSONL 文本中的高频局部纠错，过滤已有热词/替换规则与用户忽略项。
     static func suggestions(jsonl: String, existingLines: [String], ignored: Set<String> = [],
                             since: Date? = nil, minCount: Int = 2, limit: Int = 5) -> [Suggestion] {
+        summary(jsonl: jsonl, existingLines: existingLines, ignored: ignored,
+                since: since, minCount: minCount, limit: limit).suggestions
+    }
+
+    struct Summary {
+        var inputs = 0
+        var edited = 0
+        var suggestions: [Suggestion] = []
+    }
+
+    /// 菜单和自动建议共用一次读取、同一段 [since, before) 样本。旧记录没有时间时仅在首次调优前使用。
+    static func summary(jsonl: String, existingLines: [String], ignored: Set<String>,
+                        since: Date?, before: Date? = nil, minCount: Int, limit: Int) -> Summary {
         let iso = ISO8601DateFormatter()
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        var result = Summary()
         var counts: [String: (wrong: String, right: String, count: Int)] = [:]
         for line in jsonl.split(whereSeparator: \.isNewline) {
-            guard let row = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
-                  row["changed"] as? Bool == true,
+            guard let row = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { continue }
+            if let stamp = row["time"] as? String {
+                guard let time = iso.date(from: stamp) ?? fractional.date(from: stamp) else { continue }
+                if let since, time < since { continue }
+                if let before, time >= before { continue }
+            } else if since != nil { continue }
+            result.inputs += 1
+            guard row["changed"] as? Bool == true,
                   let typed = row["typed"] as? String,
-                  let final = row["final"] as? String else { continue }
-            if let since, let t = (row["time"] as? String).flatMap(iso.date), t < since { continue }
+                  let final = row["final"] as? String,
+                  EditLog.changed(typed: typed, final: final) else { continue }
+            result.edited += 1
             guard let pair = extractCorrection(typed: typed, final: final) else { continue }
             let key = "\(pair.wrong.lowercased())=>\(pair.right.lowercased())"
             if var existing = counts[key] {
@@ -88,7 +111,7 @@ enum EditLearner {
         // 同一个词被改成不同目标时，不能将某一次语境里的选择推广到所有应用。
         let destinations = Dictionary(grouping: counts.values, by: { $0.wrong.lowercased() })
         let ignoredLower = Set(ignored.map { $0.lowercased() })
-        return counts.values
+        result.suggestions = counts.values
             .filter { $0.count >= minCount && destinations[$0.wrong.lowercased()]?.count == 1 }
             .map { Suggestion(wrong: $0.wrong, right: $0.right, count: $0.count) }
             .filter { !ignoredLower.contains($0.key.lowercased()) && canLearn($0, lines: existingLines) }
@@ -98,6 +121,7 @@ enum EditLearner {
             }
             .prefix(limit)
             .map { $0 }
+        return result
     }
 
     /// 一键学习只生成一条可逆的词级替换，不覆盖已知专名、读音别名或其他替换。
@@ -158,12 +182,6 @@ enum EditLearner {
         let line = "\(wrong)=\(right)"
         out.append(line)
         return (out, line)
-    }
-
-    static func loadSuggestions(since: Date? = nil, minCount: Int = 2, limit: Int = 5) -> [Suggestion] {
-        guard let text = try? String(contentsOf: EditLog.url, encoding: .utf8) else { return [] }
-        return suggestions(jsonl: text, existingLines: Settings.hotwordLines(), ignored: loadIgnored(),
-                           since: since, minCount: minCount, limit: limit)
     }
 
     static func loadIgnored() -> Set<String> {

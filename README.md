@@ -50,11 +50,13 @@
 
 ---
 
-## Edit selected text by voice in 0.3.0
+## Edit selected text by voice
 
-Select text in an editable field, hold your dictation shortcut, and wait for **说指令**. Say “精简这段话” to shorten the passage, “翻译成英文” to translate it into English, or “把 Claude 全部换成 Codex” to replace a name. Release to apply. Say “取消” to cancel. Use the host app’s ⌘Z to undo where supported.
+Select text, hold your dictation shortcut, and wait for **说指令**. Dictate the replacement or say “精简这段话” to shorten the passage. To choose from alternatives, say “换个更文艺的词，给三个我挑” (suggest three more poetic alternatives). Click a suggestion to apply it. Cancel or wait 60 seconds to keep the original. Use ⌘Z to undo where supported.
 
-The Mac applies literal replacements. Rewrites send the selection and instruction to your self-hosted Q4 endpoint even when Flash is selected for dictation. The limit is 1,500 selected characters in a field of up to 32,768 UTF-16 code units. If the indicator still says **正在听**, ordinary dictation is active. Remote desktops and some custom editors cannot expose a selection. Disable **语音编辑选区** under **通用** to dictate over a selection as before.
+The Mac handles explicit literal replacements locally. Edits that need a model send the selection and spoken instruction to your self-hosted Q4 endpoint, even when Flash is selected for dictation. For selections of up to 24 characters, the request may also include up to 20 characters on each side from the same sentence.
+
+Select up to 1,500 characters in a field of up to 32,768 UTF-16 code units. Changes to the focus, selection, or text cancel the edit. Some custom editors and remote desktops cannot expose a selection. If the indicator still says **正在听**, ordinary dictation is active. Disable **语音编辑选区** under **通用** to dictate over a selection.
 
 ## Skins & Interface
 

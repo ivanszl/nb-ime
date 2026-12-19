@@ -20,6 +20,14 @@ private final class Harness {
     func send(_ event: CGEvent) {
         if !hotkey.process(event, remote: { self.remote }, replay: { self.output.append($0) }) { output.append(event) }
     }
+    func mouse(_ type: CGEventType, _ button: Int64 = 4, flags: UInt64 = 0) {
+        let event = CGEvent(source: CGEventSource(stateID: .privateState))!
+        event.type = type
+        event.flags = CGEventFlags(rawValue: flags)
+        event.setIntegerValueField(.mouseEventButtonNumber, value: button)
+        send(event)
+    }
+    var types: [CGEventType] { output.map(\.type) }
     var keys: [Int64] { output.map { $0.getIntegerValueField(.keyboardEventKeycode) } }
 }
 
@@ -31,6 +39,79 @@ private final class Harness {
         if ok() { passed += 1 } else { failed += 1; print("FAIL: \(name)") }
     }
     static func main() {
+        do {
+            let h = Harness([1004, 63])
+            h.mouse(.otherMouseDown)
+            h.mouse(.leftMouseDown, 0); h.mouse(.leftMouseUp, 0)
+            h.mouse(.otherMouseDown, 3); h.mouse(.otherMouseUp, 3)
+            h.mouse(.otherMouseUp)
+            check(h.types == [.leftMouseDown, .leftMouseUp, .otherMouseDown, .otherMouseUp]
+                  && h.down == 1 && h.up == 1, "侧键录音不影响左键及另一个侧键")
+        }
+        for fnFirst in [false, true] {
+            let h = Harness([1004, 63])
+            h.send(63, true, 0x800000); h.mouse(.otherMouseDown)
+            if fnFirst { h.send(63, false) } else { h.mouse(.otherMouseUp) }
+            check(h.up == 0, "Fn 和侧键只松一个不结束录音")
+            if fnFirst { h.mouse(.otherMouseUp) } else { h.send(63, false) }
+            check(h.types == [.flagsChanged, .flagsChanged] && h.down == 1 && h.up == 1, "Fn 和侧键两种顺序都只录一次")
+        }
+        for optionFirst in [false, true] {
+            let h = Harness([58, 1004])
+            h.send(58, true, option); h.mouse(.otherMouseDown, flags: option)
+            if optionFirst { h.send(58, false) }
+            h.mouse(.otherMouseUp, flags: optionFirst ? 0 : option)
+            if !optionFirst { h.send(58, false) }
+            check(h.types == (optionFirst ? [.flagsChanged, .otherMouseDown, .flagsChanged, .otherMouseUp]
+                                          : [.flagsChanged, .otherMouseDown, .otherMouseUp, .flagsChanged]),
+                  "远端 Option 和侧键组合两种松开顺序都完整放行")
+        }
+        for change in ["暂停", "改绑定", "设置录制"] {
+            let h = Harness([1004])
+            h.mouse(.otherMouseDown)
+            switch change {
+            case "暂停": h.hotkey.paused = true
+            case "改绑定": h.hotkey.codes = [63]
+            default: h.hotkey.beginCapture { _ in }
+            }
+            h.mouse(.otherMouseUp)
+            check(h.output.isEmpty && h.down == 1 && h.up == 1, "吞掉按下后\(change)，松开仍只在本机收尾")
+        }
+        for change in ["恢复", "绑定", "设置录制", "漏收按下"] {
+            let h = Harness(change == "绑定" ? [63] : [1004])
+            if change == "恢复" { h.hotkey.paused = true }
+            if change != "漏收按下" { h.mouse(.otherMouseDown, change == "设置录制" ? 3 : 4) }
+            h.hotkey.paused = false
+            h.hotkey.codes = [1004]
+            if change == "设置录制" { h.hotkey.beginCapture { _ in } }
+            h.mouse(.otherMouseUp, change == "设置录制" ? 3 : 4)
+            check(h.types == (change == "漏收按下" ? [.otherMouseUp] : [.otherMouseDown, .otherMouseUp])
+                  && h.down == 0 && h.up == 0, "\(change)时不截走下游需要的松开")
+        }
+        do {
+            let h = Harness([63])
+            h.hotkey.beginCapture { _ in }
+            h.mouse(.otherMouseDown); h.mouse(.otherMouseUp)
+            check(h.output.isEmpty && h.down == 0 && h.up == 0, "设置录制吞下整对侧键，避免泄漏松开触发导航")
+        }
+        do {
+            let h = Harness([1004])
+            h.mouse(.otherMouseDown)
+            h.hotkey.resync { $0.rawValue == 4 }
+            check(h.up == 0, "唤醒时硬件第 5 键仍按住，继续录音")
+            h.hotkey.resync { _ in false }
+            check(h.up == 1 && h.output.isEmpty, "断连后重同步只结束录音，不向应用发送事件")
+            h.mouse(.otherMouseUp)
+            check(h.up == 1 && h.output.isEmpty, "迟到的松开不触发前进或重复收尾")
+        }
+        do {
+            let h = Harness([1004])
+            h.mouse(.otherMouseDown)
+            h.hotkey.resync { _ in false }
+            h.hotkey.paused = true
+            h.mouse(.otherMouseDown); h.mouse(.otherMouseUp)
+            check(h.types == [.otherMouseDown, .otherMouseUp], "上次松开丢失不影响之后放行的按键")
+        }
         do {
             let h = Harness()
             h.send(58, true, option); h.send(58, false)
