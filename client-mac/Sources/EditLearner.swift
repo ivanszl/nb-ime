@@ -7,7 +7,34 @@ enum EditLearner {
         let right: String
         let count: Int
         var key: String { "\(wrong.lowercased())=>\(right)" }
-        var ruleLine: String { "\(wrong)=\(right)" }
+        var pronunciation = false
+        var ruleLine: String { wrong + (pronunciation ? "~=" : "=") + right }
+    }
+
+    // 只筛选读音相近的候选。实际匹配仍走专名上下文，绝不全局折叠发音。
+    static func similarReading(_ a: String, _ b: String) -> Bool {
+        func reading(_ c: Character) -> String? {
+            guard c.unicodeScalars.count == 1, let u = c.unicodeScalars.first,
+                  (0x4E00...0x9FFF).contains(u.value),
+                  let latin = String(c).applyingTransform(.mandarinToLatin, reverse: false)
+            else { return nil }
+            var syllable = latin.folding(options: .diacriticInsensitive, locale: nil)
+            for (from, to) in [("zh","z"), ("ch","c"), ("sh","s"), ("n","l"), ("f","h")] {
+                if syllable.hasPrefix(from) {
+                    syllable = to + syllable.dropFirst(from.count)
+                    break
+                }
+            }
+            if syllable.hasSuffix("ang") || syllable.hasSuffix("eng") || syllable.hasSuffix("ing") {
+                syllable.removeLast()
+            }
+            return syllable
+        }
+        guard a != b, a.count == b.count, (2...6).contains(a.count) else { return false }
+        return zip(a,b).allSatisfy { x, y in
+            guard let lhs = reading(x), let rhs = reading(y) else { return false }
+            return lhs == rhs
+        }
     }
 
     private static let stopHan = Set("的了是在把和也都就这那呢吗吧啊哦嗯呃与及或并被让给对从到向为有没不很更最")
@@ -84,6 +111,7 @@ enum EditLearner {
         let fractional = ISO8601DateFormatter()
         fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         var result = Summary()
+        var spoken: [String: Int] = [:]
         var counts: [String: (wrong: String, right: String, count: Int)] = [:]
         for line in jsonl.split(whereSeparator: \.isNewline) {
             guard let row = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { continue }
@@ -100,6 +128,9 @@ enum EditLearner {
             result.edited += 1
             guard let pair = extractCorrection(typed: typed, final: final) else { continue }
             let key = "\(pair.wrong.lowercased())=>\(pair.right.lowercased())"
+            if let raw = row["recognized"] as? String, raw.contains(pair.wrong) {
+                spoken[key, default: 0] += 1
+            }
             if var existing = counts[key] {
                 existing.count += 1
                 counts[key] = existing
@@ -111,9 +142,14 @@ enum EditLearner {
         // 同一个词被改成不同目标时，不能将某一次语境里的选择推广到所有应用。
         let destinations = Dictionary(grouping: counts.values, by: { $0.wrong.lowercased() })
         let ignoredLower = Set(ignored.map { $0.lowercased() })
-        result.suggestions = counts.values
+        let frequent = counts.values
             .filter { $0.count >= minCount && destinations[$0.wrong.lowercased()]?.count == 1 }
             .map { Suggestion(wrong: $0.wrong, right: $0.right, count: $0.count) }
+        result.suggestions = frequent.compactMap { item -> Suggestion? in
+                guard similarReading(item.wrong, item.right) else { return item }
+                guard let n = spoken[item.key.lowercased()], n >= max(2, minCount) else { return nil }
+                return Suggestion(wrong: item.wrong, right: item.right, count: n, pronunciation: true)
+            }
             .filter { !ignoredLower.contains($0.key.lowercased()) && canLearn($0, lines: existingLines) }
             .sorted { a, b in
                 if a.count != b.count { return a.count > b.count }
@@ -129,7 +165,7 @@ enum EditLearner {
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: " .-_+"))
         guard [item.wrong, item.right].allSatisfy({ word in
             word.rangeOfCharacter(from: allowed.inverted) == nil && word.contains(where: { $0.isLetter })
-        }), let parsed = ReplaceRule.parse(item.ruleLine), parsed.from == [item.wrong],
+        }), let parsed = ReplaceRule.parse(item.wrong + "=" + item.right), parsed.from == [item.wrong],
             parsed.to == item.right, !parsed.isPronunciationAlias else { return false }
         let rules = lines.compactMap(ReplaceRule.parse)
         let protected = lines.filter { !ReplaceRule.isRule($0) } + rules.map { $0.to }

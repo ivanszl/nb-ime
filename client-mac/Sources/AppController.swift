@@ -788,7 +788,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         let t = String(format: "%.1f", Date().timeIntervalSince(previewStarted))
         if testFile != nil { print("PREVIEW \(t)s \(display)") }
         Log.w("预览 \(t)s：\(display)")
-        let usable = Hotfix.apply(Replace.apply(display, Settings.replaceRules()).text, hotwords)
+        let usable = Hotfix.apply(Replace.apply(display, Settings.replaceRules()).text, hotwords, aliases: Settings.pronunciationAliases())
         if !usable.isEmpty { recordingTiming?.showedDraft() }
         if recordingTiming?.voiceEdit?.original != nil { capsule.setEditTranscript(usable) }
         else { capsule.setPreview(usable) }
@@ -908,7 +908,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         if !aliases.isEmpty || !context.dynamicTerms.isEmpty {
             text = LocalNameCandidates.resolve(text, hotwords: candidateWords, aliases: aliases, times: []).text
         }
-        let fixed = Hotfix.apply(text, hot)
+        let fixed = Hotfix.apply(text, hot, aliases: aliases)
         if fixed != text {
             Log.w("按读音换回热词：\(text) → \(fixed)")
             text = fixed

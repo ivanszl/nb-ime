@@ -113,7 +113,7 @@ enum Tuning {
         }()
         var extras: [String] = []
         if !st.topSignals.isEmpty {
-            let summary = st.topSignals.map { "\($0.wrong) → \($0.right)（\($0.count) 次）" }.joined(separator: "；")
+            let summary = st.topSignals.map { ($0.pronunciation ? "读音别名候选 " : "") + "\($0.wrong) → \($0.right)（\($0.count) 次）" }.joined(separator: "；")
             extras.append("- 自动检测到的高频改字线索：\(summary)")
         }
         if st.lexicon.needsCleanup {

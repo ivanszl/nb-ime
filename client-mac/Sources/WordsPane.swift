@@ -169,11 +169,11 @@ final class WordsPane: Pane, NSTextFieldDelegate {
             let text = "\(item.wrong) → \(item.right)　\(item.count) 次"
             let summary = UI.wrapping(text, size: 12, color: UI.titleInk, width: 310)
             summary.widthAnchor.constraint(equalToConstant: 310).isActive = true
-            let accept = UI.button("始终替换") { [weak self] in self?.resolve(item, learn: true) }
+            let accept = UI.button(item.pronunciation ? "添加读音别名" : "始终替换") { [weak self] in self?.resolve(item, learn: true) }
             let dismiss = UI.button("忽略") { [weak self] in self?.resolve(item, learn: false) }
             accept.controlSize = .small
             dismiss.controlSize = .small
-            accept.toolTip = "所有应用中，将「\(item.wrong)」替换为「\(item.right)」"
+            accept.toolTip = item.pronunciation ? "仅在专名语境或独立说出时匹配，点击后写入 " + item.ruleLine : "所有应用中，将「\(item.wrong)」替换为「\(item.right)」"
             accept.setAccessibilityLabel(accept.toolTip)
             dismiss.setAccessibilityLabel("忽略建议 \(text)")
             suggestions.addArrangedSubview(UI.hstack([summary, accept, dismiss], spacing: 8))

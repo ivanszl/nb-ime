@@ -41,6 +41,12 @@ enum Hotfix {
     zhe zhen zheng zhi zhong zhou zhu zhua zhuai zhuan zhuang zhui zhun zhuo zi zong zou zu zuan zui zun zuo
     """.split(whereSeparator: { $0 == " " || $0 == "\n" }).map(String.init))
 
+    // 别名目标会进入 ASR 热词，但不能再绕过专名语境做全句同音替换。
+    static func apply(_ text: String, _ words: [String], aliases: [ReplaceRule]) -> String {
+        let reserved = Set(aliases.filter(\.isPronunciationAlias).map { $0.to.lowercased() })
+        return apply(text, reserved.isEmpty ? words : words.filter { !reserved.contains($0.lowercased()) })
+    }
+
     static func apply(_ text: String, _ words: [String]) -> String {
         let rules = rulesFor(words)
         guard !rules.isEmpty, !text.isEmpty else { return text }
