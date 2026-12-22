@@ -92,7 +92,7 @@ import Cocoa
         accepted = false
         let ignored = send("甲")
         clock.advance(3)
-        check(ignored.statuses == [.posted] && ignored.reads == 1 && writes == 3 && field == "甲甲",
+        check(ignored.statuses == [.posted] && ignored.reads == 3 && writes == 3 && field == "甲甲",
               "宿主忽略粘贴，不认领原有同文也不重发")
         accepted = true
         let unreadable = send("乙", readable: false)
@@ -132,6 +132,20 @@ import Cocoa
         clock.advance(5)
         check(remote.statuses == [.syncing, .posted] && remote.before == nil && remote.reads == 0 && writes == 8,
               "远程只投递一次，不在本机读框确认")
+        front = local
+        accepted = false
+        let delayed = send("迟")
+        clock.advance(0.28)
+        field += "迟"
+        clock.advance(1)
+        check(delayed.statuses == [.posted, .observed] && delayed.reads == 3 && writes == 9,
+              "慢输入框第三次确认，按键只发一次")
+        let switched = send("换")
+        clock.advance(0.1)
+        focused = false
+        clock.advance(1)
+        check(switched.statuses == [.posted] && switched.reads == 1 && writes == 10,
+              "重试期间切换焦点立即停止")
         print("PasteObservation: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }
     }

@@ -625,12 +625,27 @@ final class PasteDelivery {
             request.measure?(timing)
             request.report?(.posted)
             if let observation {
-                later(0.08) {
+                // 只重读，不重发按键。三次检查均安排在 500ms 恢复窗口内。
+                func probe(_ attempt: Int) {
                     guard self.activeLoan?.change == loan.change, self.currentChange() == loan.change,
-                          self.matches(destination, request: request), observation(),
-                          self.owns(loan) else { return }
-                    request.report?(.observed)
+                          self.matches(destination, request: request) else {
+                        self.log("EDIT_PROBE stop=target_or_clipboard")
+                        return
+                    }
+                    let matched = observation()
+                    guard self.owns(loan) else {
+                        self.log("EDIT_PROBE stop=clipboard_changed")
+                        return
+                    }
+                    if matched {
+                        request.report?(.observed)
+                    } else if attempt < 3 {
+                        self.later(0.14) { probe(attempt + 1) }
+                    } else {
+                        self.log("EDIT_PROBE stop=unconfirmed")
+                    }
                 }
+                later(0.08) { probe(1) }
             }
             later(remote ? Self.remoteReadWindow : Self.localRestoreDelay) { [self] in
                 if !restoreOnExit {
