@@ -77,6 +77,70 @@ final class RecorderHarness {
     }
     static func main() throws {
         let builtIn = InputDevice(id: 2, uid: "mac", name: "内建麦克风", isBuiltIn: true)
+        // 蓝牙切换时 format 暂时为零或设备选择失败：构建失败的引擎
+        // 也可能已发出配置通知，不能跳过正常替换时的延迟释放。
+        for failure in ["select", "format"] {
+            let h = RecorderHarness()
+            h.setup = { e in
+                if failure == "select" { e.selectFailure = true }
+                else { e.format = RecordingFormat(rate: 0, channels: 0) }
+            }
+            do { try h.recorder.switchInput(to: builtIn); check(false, "失败的引擎不能报告准备成功") }
+            catch {}
+            weak var failedEngine = h.engines.last
+            h.engines.removeAll()
+            check(failedEngine != nil, "\(failure) 失败后保留引擎，等待硬件通知退栈")
+            check(failedEngine?.stops == 1, "\(failure) 失败的引擎退役时停止一次")
+            h.clock.advance(1)
+            check(failedEngine != nil, "\(failure) 失败后的延迟释放不能提前")
+            h.clock.advance(1)
+            check(failedEngine == nil, "\(failure) 失败的引擎最终释放，不永久泄漏")
+            h.setup = nil
+            try h.recorder.switchInput(to: builtIn)
+            check(h.engines.count == 1, "\(failure) 失败后设备恢复仍可准备")
+        }
+        do {
+            let notifications = NotificationCenter()
+            let clock = RecorderClock()
+            var pending: [() -> Void] = []
+            let r = Recorder(deliver: { pending.append($0) }, later: clock.later,
+                             notifications: notifications, workspaceNotifications: NotificationCenter())
+            weak var payload: NSObject?
+            autoreleasepool {
+                let object = NSObject()
+                payload = object
+                notifications.post(name: .AVAudioEngineConfigurationChange, object: object)
+            }
+            check(payload == nil, "跨队列只传配置通知的身份，不携带硬件对象或整个通知")
+            for work in pending { work() }
+            withExtendedLifetime(r) {}
+        }
+        do {
+            let notifications = NotificationCenter()
+            let clock = RecorderClock()
+            var pending: [() -> Void] = []
+            var engines: [FakeRecordingEngine] = []
+            var device = builtIn
+            let r = Recorder(makeEngine: {
+                let e = FakeRecordingEngine(); engines.append(e); return e
+            }, currentDevice: { _ in device }, deliver: { pending.append($0) }, later: clock.later,
+                             notifications: notifications, workspaceNotifications: NotificationCenter())
+            try r.switchInput(to: device)
+            notifications.post(name: .AVAudioEngineConfigurationChange, object: engines[0])
+            device = InputDevice(id: 3, uid: "other", name: "新麦克风")
+            try r.switchInput(to: device)
+            let stale = pending; pending.removeAll()
+            for work in stale { work() }
+            try r.switchInput(to: device)
+            check(engines.count == 2, "迟到的旧硬件通知不能失效新引擎")
+            notifications.post(name: .AVAudioEngineConfigurationChange, object: engines[1])
+            let current = pending; pending.removeAll()
+            for work in current { work() }
+            try r.switchInput(to: device)
+            check(engines.count == 3, "当前引擎的配置通知仍能触发正常重建")
+            r.shutdown()
+            clock.advance(2)
+        }
         do {
             let h = RecorderHarness()
             var warnings: [String] = []

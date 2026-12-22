@@ -63,8 +63,13 @@ final class Recorder {
         self.notifications = notifications
         self.workspaceNotifications = workspaceNotifications
         observers.append(notifications.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: nil) { [weak self] n in
+            // 在通知栈内取身份。不要把整个通知/硬件对象带到另一队列，
+            // 否则旧引擎退役后仍可能在异步闭包里触碰其通知对象。
+            guard let object = n.object as AnyObject? else { return }
+            let identity = ObjectIdentifier(object)
             deliver { [weak self] in
-                guard let self, let engine = self.engine, n.object as AnyObject? === engine.notificationObject else { return }
+                guard let self, let engine = self.engine,
+                      identity == ObjectIdentifier(engine.notificationObject) else { return }
                 if !self.running || !engine.isRunning || engine.format != self.builtFormat { self.engineDevice = nil }
             }
         })
@@ -87,13 +92,19 @@ final class Recorder {
         let old = engine
         engine = nil
         engineDevice = nil
-        old?.stop()
-        // CoreAudio 可能仍在退出 IO 回调，且配置通知中不能同步释放引擎。
-        later(2) { _ = old }
+        retire(old)
         let next = makeEngine()
-        try next.selectDevice(dev.id)
-        let format = next.format
-        guard format.rate > 0, format.channels > 0 else { throw Self.error("拿不到麦克风") }
+        let format: RecordingFormat
+        do {
+            try next.selectDevice(dev.id)
+            format = next.format
+            guard format.rate > 0, format.channels > 0 else { throw Self.error("拿不到麦克风") }
+        } catch {
+            // 蓝牙设备过渡期间，即使准备失败，引擎也可能已启动硬件查询
+            // 并发出了配置通知，必须和成功替换的旧引擎采用相同退役流程。
+            retire(next)
+            throw error
+        }
         engine = next
         builtFormat = format
         engineDevice = dev.id
@@ -105,6 +116,13 @@ final class Recorder {
         input = dev
         onInput?(dev)
         Log.w("录音设备换成 \(dev.name)（\(Int(format.rate)) Hz \(format.channels) 声道）")
+    }
+
+    private func retire(_ old: RecordingEngine?) {
+        guard let old else { return }
+        old.stop()
+        // CoreAudio 可能仍在退出 IO 回调，且不能在配置通知栈上释放引擎。
+        later(2) { withExtendedLifetime(old) {} }
     }
 
     func start() throws {
