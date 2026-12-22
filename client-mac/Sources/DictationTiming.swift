@@ -13,6 +13,8 @@ final class DictationTiming {
     private var polished: TimeInterval?
     private var posted: TimeInterval?
     var voiceEdit: VoiceEdit?
+    var checkingRemoteSelection = false
+    var focusRecovery: FocusRecovery?
     var pasteFocus: PasteFlow.FocusTiming?
     var pasteDelivery: PasteDelivery.Timing?
     var remoteDestination = false

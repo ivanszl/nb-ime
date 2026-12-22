@@ -73,6 +73,7 @@ final class PasteFlow {
 
     @discardableResult
     func submit(_ id: UUID, wait: TimeInterval, valid: @escaping () -> Bool,
+                recover: (() -> Void)? = nil,
                 send: @escaping (@escaping (PasteStatus) -> Void) -> Void,
                 measure: ((FocusTiming) -> Void)? = nil,
                 report: @escaping (PasteStatus) -> Void) -> Bool {
@@ -98,6 +99,7 @@ final class PasteFlow {
             report(status)
         }
         func poll() {
+            if now() < deadline { recover?() }
             let focused = now() < deadline && check()
             let remaining = deadline - now()
             if remaining <= 0 {

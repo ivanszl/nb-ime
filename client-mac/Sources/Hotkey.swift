@@ -21,6 +21,12 @@ final class Hotkey {
     var hitsLocalButton: ((CGPoint) -> Bool)?
     // 仅在选区编辑等待选择时设置。非激活浮窗上的点击不会移动原编辑器的光标。
     var hitsEditChoices: ((CGPoint) -> Bool)?
+    var onEditKey: ((UInt16) -> Bool)?
+    private var editKeysDown = Set<UInt16>()
+    private var singleKey = false
+    private var downTime: UInt64?
+    private var eventTime: UInt64 = 0
+    private(set) var canConfirmEdit = false
     var onRepeatPrepare: (() -> Void)?
     var onRepeat: (() -> Void)?
     var tapThreshold: () -> TimeInterval = { 0.3 }
@@ -34,6 +40,20 @@ final class Hotkey {
     private let repeatTap: ShortTapRepeat
     private var repeatBlocked = false
     private var inputGeneration: UInt64 = 0
+
+    // 只有普通听写使用。单次点回原框可以重新核验；任何操作都永久撤销本轮主动回焦。
+    final class FocusIntent {
+        enum Kind { case untouched, pressing, clicked(CGPoint), cancelled }
+        fileprivate(set) var kind = Kind.untouched
+        var untouched: Bool { if case .untouched = kind { return true }; return false }
+    }
+    private weak var focusIntent: FocusIntent?
+    func trackFocus() -> FocusIntent {
+        let intent = FocusIntent()
+        focusIntent = intent
+        return intent
+    }
+    func cancelFocusReturn() { focusIntent?.kind = .cancelled }
 
     /// 部分会话共用同一 AX 编辑器。只记可能改动编辑位置的操作代次，绝不记录键值。
     func unchangedInput() -> () -> Bool {
@@ -142,10 +162,36 @@ final class Hotkey {
             ? Self.mouseBase + UInt16(clamping: event.getIntegerValueField(.mouseEventButtonNumber))
             : UInt16(event.getIntegerValueField(.keyboardEventKeycode))
         let shortcut = !event.flags.intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift]).isEmpty && held.isEmpty
+        eventTime = event.timestamp
+        if type == .keyUp, editKeysDown.remove(code) != nil { return true }
+        if type == .keyDown, editKeysDown.contains(code) {
+            if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 { return true }
+            editKeysDown.remove(code)
+        }
+        if type == .keyDown, !paused, capture == nil, !shortcut, !codes.contains(code),
+           (held.isEmpty || code == 53), event.getIntegerValueField(.keyboardEventAutorepeat) == 0,
+           onEditKey?(code) == true {
+            editKeysDown.insert(code)
+            repeatTap.cancel()
+            singleKey = false
+            return true
+        }
+        if !held.isEmpty && (type == .leftMouseDown || type == .rightMouseDown || type == .scrollWheel ||
+            (type == .flagsChanged && !codes.contains(code)) || (type == .keyDown && !codes.contains(code))) {
+            singleKey = false
+        }
         if (type == .leftMouseDown && hitsEditChoices?(event.unflippedLocation) != true) || type == .rightMouseDown ||
             (type == .otherMouseDown && !codes.contains(code)) ||
             (type == .keyDown && (!codes.contains(code) || shortcut) && !(code == 179 && codes.contains(63))) {
             inputGeneration &+= 1
+            if type == .leftMouseDown, focusIntent?.untouched == true, !shortcut {
+                focusIntent?.kind = .pressing
+            } else { cancelFocusReturn() }
+        } else if type == .leftMouseUp, case .pressing = focusIntent?.kind {
+            focusIntent?.kind = .clicked(event.location)
+        } else if type == .scrollWheel || type == .leftMouseDragged || type == .rightMouseDragged ||
+                    (type == .flagsChanged && !codes.contains(code) && [54,55,58,61,59,62].contains(code)) {
+            cancelFocusReturn()
         }
         let generic = CGEventFlags.maskCommand.rawValue | CGEventFlags.maskAlternate.rawValue
             | CGEventFlags.maskControl.rawValue | CGEventFlags.maskShift.rawValue
@@ -259,6 +305,7 @@ final class Hotkey {
     func resync(mouseDown: (CGMouseButton) -> Bool = { CGEventSource.buttonState(.hidSystemState, button: $0) }) {
         repeatTap.cancel()
         inputGeneration &+= 1
+        cancelFocusReturn()
         let src = CGEventSourceStateID.combinedSessionState
         let flags = CGEventSource.flagsState(src).rawValue
         remoteOption.resync(flags: flags, keyDown: { CGEventSource.keyState(src, key: $0) })
@@ -280,6 +327,12 @@ final class Hotkey {
     /// 第一个按下才算开始，最后一个松开才算结束
     private func press(_ code: UInt16, _ down: Bool, note: String? = nil) {
         let before = held.isEmpty
+        if before && down {
+            singleKey = !repeatBlocked
+            downTime = eventTime
+        } else if down || note != nil || repeatBlocked {
+            singleKey = false
+        }
         if down { held.insert(code) } else { held.remove(code) }
         if note != nil || (down && !before) || (!down && !held.isEmpty) { repeatTap.cancel() }
         let note = note ?? (before != held.isEmpty ? "" : down ? "（另一个已经按着，不另算一次）" : "（另一个还按着，接着录）")
@@ -290,6 +343,9 @@ final class Hotkey {
             if began { onRepeatPrepare?() }
         } else if !before, held.isEmpty {
             let repeated = repeatTap.up(code, threshold: tapThreshold())
+            // 漏收后补的松开、重叠按键和组合键都不是用户确认。再以物理时间防主线程积压。
+            canConfirmEdit = singleKey && downTime.map { eventTime >= $0 && eventTime - $0 < 300_000_000 } == true
+            defer { canConfirmEdit = false; downTime = nil }
             onUp?()
             if repeated { onRepeat?() }
         }

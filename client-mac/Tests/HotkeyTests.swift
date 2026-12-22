@@ -40,6 +40,23 @@ private final class Harness {
     }
     static func main() {
         do {
+            let h = Harness([96, 1004])
+            var confirmations = 0
+            h.hotkey.onUp = { if h.hotkey.canConfirmEdit { confirmations += 1 } }
+            h.send(96, true); h.send(96, false)
+            check(confirmations == 1, "干净短按")
+            h.mouse(.otherMouseDown); h.hotkey.resync(mouseDown: { _ in false }); h.mouse(.otherMouseUp)
+            h.mouse(.otherMouseDown); h.send(96, true); h.send(96, false); h.mouse(.otherMouseUp)
+            check(confirmations == 1, "漏抬键和重叠按键均不能确认")
+            h.output = []
+            let unchanged = h.hotkey.unchangedInput()
+            h.hotkey.onEditKey = { $0 == 53 }
+            h.send(53, true); h.hotkey.onEditKey = nil; h.send(53, false)
+            check(unchanged() && h.output.isEmpty, "编辑 Esc 成对消费")
+            h.send(53, true); h.send(53, false)
+            check(h.output.count == 2 && !unchanged(), "普通 Esc 仍原样通过")
+        }
+        do {
             let h = Harness([1004, 63])
             h.mouse(.otherMouseDown)
             h.mouse(.leftMouseDown, 0); h.mouse(.leftMouseUp, 0)
@@ -230,6 +247,35 @@ private final class Harness {
             h.send(58, true, option); h.send(58, false)
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
             check(h.keys == [58, 58] && captured == 58 && h.down == 0, "录制快捷键设置不经过隔离")
+        }
+        do {
+            let h = Harness([1004, 63])
+            h.mouse(.otherMouseDown)
+            let first = h.hotkey.trackFocus()
+            h.mouse(.otherMouseUp)
+            check(first.untouched, "松开录音侧键不阻止回焦")
+            h.mouse(.leftMouseDown)
+            check(!first.untouched, "点击立即撤销主动回焦")
+            h.mouse(.leftMouseUp)
+            if case .clicked = first.kind { check(true, "单击可供原框复核") }
+            else { check(false, "单击未完成") }
+            h.mouse(.leftMouseDown)
+            if case .cancelled = first.kind { check(true, "再次点击取消") }
+            else { check(false, "多次点击仍可恢复") }
+            for type in [CGEventType.rightMouseDown, .scrollWheel, .leftMouseDragged] {
+                let intent = h.hotkey.trackFocus()
+                h.mouse(type)
+                check(!intent.untouched, "用户操作撤销回焦")
+            }
+            let keyboard = h.hotkey.trackFocus()
+            h.send(48, true, CGEventFlags.maskCommand.rawValue)
+            check(!keyboard.untouched, "切应用撤销回焦")
+            let space = h.hotkey.trackFocus()
+            h.hotkey.cancelFocusReturn()
+            check(!space.untouched, "换桌面撤销回焦")
+            let reset = h.hotkey.trackFocus()
+            h.hotkey.resync()
+            check(!reset.untouched, "漏事件撤销回焦")
         }
         print("Hotkey: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }

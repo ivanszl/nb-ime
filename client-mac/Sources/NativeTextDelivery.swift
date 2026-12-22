@@ -68,6 +68,10 @@ struct NativeTextDelivery: NativeTextDestination {
                 selectedText.last.map(boundary) == true ? "" : String(right))
     }
 
+    func insertionUnchanged() -> Bool {
+        initial.selection.length == 0 && isFocused() && initial.matches(read())
+    }
+
     func selectionUnchanged() -> Bool {
         initial.selection.length > 0 && isFocused() && initial.matches(read())
     }
@@ -153,18 +157,7 @@ struct NativeTextDelivery: NativeTextDestination {
                          fieldEditorAcceptsTextLines: host == "clawchat" && permitsTextLineBreaks)
         }, isFocused: {
             guard anchored(), let current = EditWatcher.focused() else { return false }
-            if CFEqual(element, current) { return true }
-            // 有的跨进程编辑器把输入叶子交给应用焦点，系统焦点只到其窗口或 WebArea。
-            guard host != nil else { return false }
-            if CFEqual(window, current) { return true }
-            guard EditWatcher.role(current) == "AXWebArea" else { return false }
-            var ancestor = node(element, kAXParentAttribute)
-            for _ in 0..<24 {
-                guard let parent = ancestor, !CFEqual(parent, window) else { break }
-                if CFEqual(parent, current) { return true }
-                ancestor = node(parent, kAXParentAttribute)
-            }
-            return false
+            return systemFocus(current, belongsTo: element, window: window, editorHost: host != nil)
         }, typeText: host == nil ? nil : { postText($0, to: pid) },
            permitsTextLineBreaks: permitsTextLineBreaks, webEmptyLine: host == "codex" && permitsTextLineBreaks,
            replaceSelection: { text in
@@ -291,7 +284,23 @@ struct NativeTextDelivery: NativeTextDestination {
         return next
     }
 
-    private static func node(_ element: AXUIElement, _ key: String) -> AXUIElement? {
+    static func systemFocus(_ current: AXUIElement, belongsTo element: AXUIElement,
+                            window: AXUIElement, editorHost: Bool) -> Bool {
+        if CFEqual(element, current) { return true }
+        // 有的跨进程编辑器把输入叶子交给应用焦点，系统焦点只到其窗口或 WebArea。
+        guard editorHost else { return false }
+        if CFEqual(window, current) { return true }
+        guard EditWatcher.role(current) == "AXWebArea" else { return false }
+        var ancestor = node(element, kAXParentAttribute)
+        for _ in 0..<24 {
+            guard let parent = ancestor, !CFEqual(parent, window) else { break }
+            if CFEqual(parent, current) { return true }
+            ancestor = node(parent, kAXParentAttribute)
+        }
+        return false
+    }
+
+    static func node(_ element: AXUIElement, _ key: String) -> AXUIElement? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success,
               let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }

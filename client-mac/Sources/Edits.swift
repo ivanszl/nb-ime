@@ -35,6 +35,15 @@ final class EditWatcher {
                      multiline: before.multiline)
     }
 
+    static func readableState(_ element: AXUIElement) -> NativeTextDelivery.State? {
+        guard !IsSecureEventInputEnabled() else { return nil }
+        return NativeTextDelivery.state(attribute: { key in
+            var value: CFTypeRef?
+            let error = AXUIElementCopyAttributeValue(element, key as CFString, &value)
+            return (error, value)
+        }, writable: { true }, textEvents: true)
+    }
+
     static func pasteObservation(for text: String, at destination: PasteFocus) -> PasteObservation? {
         guard !destination.target.isRustDesk, let element = destination.element else { return nil }
         var pid: pid_t = 0
@@ -47,11 +56,7 @@ final class EditWatcher {
         func read() -> NativeTextDelivery.State? {
             guard sameField() else { return nil }
             // 复用原生输入的保护字段、单选区、字数及 UTF-16 检查。只读回，无需 AX 写权限。
-            let state = NativeTextDelivery.state(attribute: { key in
-                var value: CFTypeRef?
-                let error = AXUIElementCopyAttributeValue(element, key as CFString, &value)
-                return (error, value)
-            }, writable: { true }, textEvents: true)
+            let state = readableState(element)
             guard let state, sameField() else { return nil }
             return state
         }

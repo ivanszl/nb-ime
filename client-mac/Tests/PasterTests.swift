@@ -90,6 +90,11 @@ import Cocoa
             }
         }
         check(RustDeskPaste.matches(title: "host:123@desktop - Remote Desktop - RustDesk", peer: "host:123"), "准确匹配会话")
+        let alias = "[options]\nalias = '工作机'"
+        check(RustDeskPaste.matchesAlias(title: "工作机 - Remote Desktop - RustDesk", config: alias), "远程别名")
+        check(!RustDeskPaste.matchesAlias(title: "工作机2 - Remote Desktop - RustDesk", config: alias), "不做别名前缀匹配")
+        check(!RustDeskPaste.matchesAlias(title: "工作机 - RustDesk", config: alias), "不把非桌面窗口当成同一会话")
+        check(!RustDeskPaste.matchesAlias(title: "工作机 - Remote Desktop - RustDesk", config: "[info]\nalias = '工作机'"), "仅配置别名")
         check(!RustDeskPaste.matches(title: "host:1234@desktop - Remote Desktop - RustDesk", peer: "host:123"), "不误匹配另一端口")
         check(RustDeskPaste.parse(peer: "test", config: "[info]\nplatform = 'Windows'") == nil, "缺映射设置不猜测")
         print("Paster: \(passed) passed, \(failed) failed")

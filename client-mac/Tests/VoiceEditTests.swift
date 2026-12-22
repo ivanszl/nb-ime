@@ -17,6 +17,28 @@ import Cocoa
         check(action("改成明天开会。") == .replace("明天开会"), "direct replacement")
         check(action("替换为：$1") == .replace("$1"), "literal replacement")
         check(action("将这里换成$1") == .replace("$1Claude，Claude Code 和 ClaudeX。"), "escape replacement")
+        let meeting = "周五下午三点在二楼开会，周五中午前请林晨把方案发给我。"
+        check(VoiceEdit.action("把三点改成四点", source: meeting) ==
+              .replace(meeting.replacingOccurrences(of: "三点", with: "四点")), "指定时间不分条")
+        check(VoiceEdit.action("把这段改成五点", source: meeting) == .rewrite("把这段改成五点"), "分条仍走改写")
+        check(VoiceEdit.action("林晨的晨，不是这个晨，是星辰的辰。", source: meeting) ==
+              .replace(meeting.replacingOccurrences(of: "林晨", with: "林辰")), "自然释字")
+        check(VoiceEdit.action("把三点改成四点，哦不，还是五点吧。", source: meeting) ==
+              .replace(meeting.replacingOccurrences(of: "三点", with: "五点")), "最后一次明确改口")
+        check(VoiceEdit.action("把周五全部改成周四", source: meeting) ==
+              .replace(meeting.replacingOccurrences(of: "周五", with: "周四")), "显式要求全部修改")
+        if case let .choose(_, options) = VoiceEdit.action("把周五改成周四", source: meeting) {
+            var review = VoiceEdit.Review()
+            review.options = options
+            check(options.count == 3 && !review.canConfirm, "重复目标等澄清")
+            check(review.choice("第二处") == 1 && review.choice("两处都改") == 2 && review.choice("只改开会时间") == 0 && review.choice("只改交稿期限") == 1, "语音选择")
+            check(review.choice("我说的第二处不合适") == nil, "不把完整句子当选项")
+        } else { check(false, "多处匹配不静默全部改") }
+        let clean = SelectionPreview.text("前🌈林辰和五点", comparedTo: "前🌈林晨和三点")
+        check(clean.string == "前🌈林辰和五点", "默认整句只显示改稿")
+        check(SelectionPreview.text("明天见", comparedTo: "明天下午见").string == "明天见", "纯删除不混入原字")
+        let diff = SelectionPreview.text("前🌈林辰和五点", comparedTo: "前🌈林晨和三点", showDeletions: true)
+        check(diff.string == "前🌈林晨辰和三五点", "差异保留组合字符")
         for instruction in ["这段话再简洁一点", "帮我分成三个要点", "翻译成英文，语气自然一点", "这句话说得太重了，委婉一点", "润色", "改成更正式的语气"] {
             check(action(instruction) == .rewrite(instruction), instruction)
         }
@@ -27,7 +49,7 @@ import Cocoa
             check(true, "limit")
         } else { check(false, "limit") }
 
-        check(action("把 Claude 改成 Orion，其他都别动") == .replace("这里Orion，Orion Code 和 ClaudeX。"), "exclude constraint")
+        check(action("把 Claude 全部改成 Orion，其他都别动") == .replace("这里Orion，Orion Code 和 ClaudeX。"), "exclude constraint")
         check(VoiceEdit.action("把『改成无效』换成『有效』", source: "规则是改成无效。") == .replace("规则是有效。"), "quoted operation")
         check(action("改成「他说，给三个我挑。」") == .replace("他说，给三个我挑。"), "quote is literal")
         check(action("改成他说「你好」") == .replace("他说「你好」"), "preserve inline quote")

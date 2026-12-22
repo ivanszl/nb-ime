@@ -18,9 +18,9 @@ final class Capsule {
 
         static func pasteNotice(_ status: PasteStatus) -> Mode? {
             switch status {
-            case .waitingForFocus: return .note("text.cursor", "等你回到输入框…")
+            case .waitingForFocus: return .note("text.cursor", "正在确认输入位置…")
             case .queued, .syncing, .posted, .observed: return nil
-            case .targetChanged: return .note("exclamationmark.triangle", "输入位置已变 · 菜单栏可复制")
+            case .targetChanged: return .note("exclamationmark.triangle", "未输入 · 菜单栏可找回")
             case .clipboardChanged: return .note("doc.on.clipboard", "剪贴板已更新 · 菜单栏可复制")
             case .unsupported: return .note("doc.on.clipboard", "未自动输入 · 从菜单栏复制本句")
             case .failed: return .note("exclamationmark.triangle", "无法自动粘贴 · 菜单栏可复制")
@@ -407,16 +407,24 @@ final class Capsule {
 
     var hasEditChoices: Bool { view.editChoices != nil }
 
+    enum EditState {
+        case listening, processing, review
+    }
+
     // 复用收音时的非激活面板，避免另开窗口改变宿主选区。
-    func showEditChoices(prompt: String, labels: [String], pick: @escaping (Int?) -> Void) {
+    func showEditChoices(prompt: String, labels: [String], document: NSAttributedString? = nil,
+                         state: EditState = .listening, pick: ((Int?) -> Void)? = nil) {
         clearAction()
         cancelGhostFlight(clearDock: false)
         view.clearPreview()
-        let choices = EditChoices(prompt: prompt, labels: labels, width: max(360, view.skin.expandedWidth))
-        choices.pick = { [weak self, weak choices] index in
-            guard let self, let choices, self.view.editChoices === choices else { return }
-            choices.pick = nil
-            pick(index)
+        let choices = EditChoices(prompt: prompt, labels: labels, width: max(320, view.skin.expandedWidth),
+                                  document: document, state: state)
+        if let pick {
+            choices.pick = { [weak self, weak choices] index in
+                guard let self, let choices, self.view.editChoices === choices else { return }
+                choices.pick = nil
+                pick(index)
+            }
         }
         view.editChoices = choices
         view.addSubview(choices)
@@ -424,6 +432,10 @@ final class Capsule {
         if !visible { place() }
         resize(animated: false)
         present()
+    }
+
+    func setEditTranscript(_ text: String) {
+        view.editChoices?.detailField?.stringValue = String(text.suffix(80))
     }
 
     func hitsEditChoices(at point: NSPoint) -> Bool {
@@ -787,13 +799,28 @@ fileprivate final class EditChoices: NSView {
     private final class List: NSView { override var isFlipped: Bool { true } }
     private final class Row: CapsuleButton {
         override var isFlipped: Bool { true }
+        var number = 0
         private var hover = false { didSet { needsDisplay = true } }
         private var text: NSAttributedString {
-            NSAttributedString(string: title, attributes: [.font: NSFont.systemFont(ofSize: 14), .foregroundColor: UI.titleInk])
+            // 不改按钮的原始标题，保留完整的辅助功能描述。
+            let prefix = "第\(number)处  "
+            let located = title.hasPrefix(prefix)
+            let label = located ? String(title.dropFirst(prefix.count)) : title
+            let value = NSMutableAttributedString(string: label, attributes: [
+                .font: NSFont.systemFont(ofSize: 14), .foregroundColor: UI.titleInk
+            ])
+            if located, let start = label.firstIndex(of: "【"), let end = label[start...].firstIndex(of: "】") {
+                let span = NSRange(start...end, in: label)
+                let word = String(label[label.index(after: start)..<end])
+                value.replaceCharacters(in: span, with: NSAttributedString(string: word, attributes: [
+                    .font: NSFont.systemFont(ofSize: 14, weight: .semibold), .foregroundColor: SelectionPreview.accent
+                ]))
+            }
+            return value
         }
         func height(width: CGFloat) -> CGFloat {
-            let size = NSSize(width: width - 24, height: .greatestFiniteMagnitude)
-            return ceil(text.boundingRect(with: size, options: [.usesLineFragmentOrigin]).height) + 20
+            let size = NSSize(width: width - 44, height: .greatestFiniteMagnitude)
+            return ceil(text.boundingRect(with: size, options: [.usesLineFragmentOrigin]).height) + 16
         }
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
@@ -803,49 +830,116 @@ fileprivate final class EditChoices: NSView {
         override func mouseEntered(with event: NSEvent) { hover = true }
         override func mouseExited(with event: NSEvent) { hover = false }
         override func draw(_ dirty: NSRect) {
-            (hover ? NSColor.controlAccentColor.withAlphaComponent(0.16) : UI.groupBG).setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 9, yRadius: 9).fill()
-            text.draw(with: bounds.insetBy(dx: 12, dy: 10), options: [.usesLineFragmentOrigin])
+            if hover || isHighlighted {
+                SelectionPreview.accent.withAlphaComponent(0.1).setFill()
+                NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+            }
+            let numberBox = NSRect(x: 8, y: 8, width: 18, height: 18)
+            UI.groupBG.setFill()
+            NSBezierPath(roundedRect: numberBox, xRadius: 5, yRadius: 5).fill()
+            let digit = NSAttributedString(string: String(number), attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium), .foregroundColor: UI.mutedInk
+            ])
+            digit.draw(at: NSPoint(x: floor(numberBox.midX - digit.size().width / 2), y: 10))
+            text.draw(with: NSRect(x: 35, y: 8, width: bounds.width - 44, height: bounds.height - 16),
+                      options: [.usesLineFragmentOrigin])
         }
     }
 
-    init(prompt: String, labels: [String], width: CGFloat) {
-        super.init(frame: .zero)
-        let cancel = CapsuleButton(title: "取消", target: nil, action: nil)
-        cancel.refusesFirstResponder = true
-        cancel.controlSize = .small
-        cancel.bezelStyle = .rounded
-        cancel.sizeToFit()
-        cancel.onAction { [weak self] _ in self?.pick?(nil) }
-        let title = UI.wrapping(prompt, size: 13, color: UI.titleInk, width: width - cancel.frame.width - 44)
-        title.font = .systemFont(ofSize: 13, weight: .semibold)
-        let header = max(44, ceil(title.intrinsicContentSize.height) + 18)
-        title.frame = NSRect(x: 20, y: (header - title.intrinsicContentSize.height) / 2,
-                             width: title.preferredMaxLayoutWidth, height: title.intrinsicContentSize.height)
-        cancel.setFrameOrigin(NSPoint(x: width - cancel.frame.width - 14, y: (header - cancel.frame.height) / 2))
-        addSubview(title)
-        addSubview(cancel)
+    private(set) var detailField: NSTextField?
 
-        let list = List()
-        let rowWidth = width - 24
-        var y: CGFloat = 0
-        for (index, label) in labels.enumerated() {
-            let row = Row(title: label, target: nil, action: nil)
-            row.refusesFirstResponder = true
-            row.frame = NSRect(x: 0, y: y, width: rowWidth, height: row.height(width: rowWidth))
-            row.onAction { [weak self] _ in self?.pick?(index) }
-            list.addSubview(row)
-            y = row.frame.maxY + 5
+    init(prompt: String, labels: [String], width: CGFloat, document: NSAttributedString?, state: Capsule.EditState) {
+        super.init(frame: .zero)
+        let inset: CGFloat = 18
+        if let document {
+            let body = UI.wrapping("", size: 16, color: UI.titleInk, width: width - inset * 2)
+            body.attributedStringValue = document
+            let height = ceil(body.intrinsicContentSize.height) + 3
+            body.frame = NSRect(x: 0, y: 0, width: body.preferredMaxLayoutWidth, height: height)
+            let scroll = NSScrollView(frame: NSRect(x: inset, y: 16, width: body.frame.width, height: min(230, height)))
+            scroll.drawsBackground = false
+            scroll.hasVerticalScroller = true
+            scroll.autohidesScrollers = true
+            scroll.scrollerStyle = .overlay
+            scroll.documentView = body
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: body.isFlipped ? 0 : max(0, height - 230)))
+            addSubview(scroll)
+            var footerY = scroll.frame.maxY + 6
+
+            if state == .review, !prompt.isEmpty {
+                let note = UI.wrapping(prompt, width: body.frame.width)
+                note.frame = NSRect(x: inset, y: footerY, width: body.frame.width, height: ceil(note.intrinsicContentSize.height))
+                addSubview(note)
+                footerY = note.frame.maxY + 5
+            }
+
+            // 底栏是键盘操作提示，不提供鼠标写回入口。
+            let symbol = state == .review ? "checkmark.circle.fill" : state == .listening ? "waveform" : "ellipsis"
+            let mark = NSImageView(frame: NSRect(x: inset, y: footerY + 4, width: 18, height: 18))
+            mark.image = NSImage(systemSymbolName: symbol, accessibilityDescription: state == .listening ? "正在听" : nil)
+            mark.contentTintColor = SelectionPreview.accent
+            addSubview(mark)
+            let detail = UI.label(prompt, size: 13, weight: .medium, color: state == .processing ? UI.mutedInk : SelectionPreview.accent)
+            detail.lineBreakMode = .byTruncatingHead
+            if state == .review {
+                let hint = NSMutableAttributedString(string: "短按或回车确认", attributes: [
+                    .font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: SelectionPreview.accent
+                ])
+                hint.append(NSAttributedString(string: "   ·   长按继续改", attributes: [
+                    .font: NSFont.systemFont(ofSize: 12), .foregroundColor: UI.mutedInk
+                ]))
+                detail.attributedStringValue = hint
+                detail.setAccessibilityHelp("短按听写键或按回车确认，长按继续修改，D 切换对照，Esc 取消")
+            }
+            detail.sizeToFit()
+            detail.frame = NSRect(x: inset + 23, y: footerY + floor((26 - detail.frame.height) / 2),
+                                  width: body.frame.width - 23, height: detail.frame.height)
+            if state == .listening { detailField = detail }
+            addSubview(detail)
+            setFrameSize(NSSize(width: width, height: footerY + 36))
+        } else {
+            let closeX = width - 38
+            let cancel = CapsuleButton(title: "取消", target: nil, action: nil)
+            cancel.refusesFirstResponder = true
+            cancel.isBordered = false
+            cancel.imagePosition = .imageOnly
+            cancel.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "取消")?
+                .withSymbolConfiguration(.init(pointSize: 12, weight: .medium))
+            cancel.contentTintColor = UI.mutedInk
+            cancel.frame = NSRect(x: closeX, y: 9, width: 26, height: 26)
+            cancel.toolTip = "取消（Esc）"
+            cancel.onAction { [weak self] _ in self?.pick?(nil) }
+            addSubview(cancel)
+            let title = UI.wrapping(prompt, size: 13, color: UI.mutedInk, width: closeX - inset - 6)
+            title.font = .systemFont(ofSize: 13, weight: .medium)
+            title.frame = NSRect(x: inset, y: 14, width: title.preferredMaxLayoutWidth, height: ceil(title.intrinsicContentSize.height))
+            addSubview(title)
+            let list = List()
+            let rowWidth = width - 24
+            var y: CGFloat = 0
+            for (index, label) in labels.enumerated() {
+                let row = Row(title: label, target: nil, action: nil)
+                row.number = index + 1
+                row.refusesFirstResponder = true
+                row.frame = NSRect(x: 0, y: y, width: rowWidth, height: row.height(width: rowWidth))
+                row.onAction { [weak self] _ in self?.pick?(index) }
+                list.addSubview(row)
+                y = row.frame.maxY + 2
+            }
+            list.frame = NSRect(x: 0, y: 0, width: rowWidth, height: y - 2)
+            let scroll = NSScrollView(frame: NSRect(x: 12, y: title.frame.maxY + 7, width: rowWidth, height: min(320, list.frame.height)))
+            scroll.drawsBackground = false
+            scroll.hasVerticalScroller = true
+            scroll.autohidesScrollers = true
+            scroll.scrollerStyle = .overlay
+            scroll.documentView = list
+            addSubview(scroll)
+            let hint = UI.label("按数字键或长按说序号", size: 12, color: UI.mutedInk)
+            hint.sizeToFit()
+            hint.setFrameOrigin(NSPoint(x: inset, y: scroll.frame.maxY + 6))
+            addSubview(hint)
+            setFrameSize(NSSize(width: width, height: hint.frame.maxY + 13))
         }
-        list.frame = NSRect(x: 0, y: 0, width: rowWidth, height: y - 5)
-        let scroll = NSScrollView(frame: NSRect(x: 12, y: header, width: rowWidth, height: min(320, list.frame.height)))
-        scroll.drawsBackground = false
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.scrollerStyle = .overlay
-        scroll.documentView = list
-        addSubview(scroll)
-        setFrameSize(NSSize(width: width, height: scroll.frame.maxY + 12))
     }
     required init?(coder: NSCoder) { fatalError() }
 }
@@ -1958,6 +2052,11 @@ enum Caret {
     }
 
     private static func elementFrame(_ el: AXUIElement) -> NSRect? {
+        guard let frame = axFrame(el) else { return nil }
+        return convertAXRect(frame, maxHeight: 4000)
+    }
+
+    static func axFrame(_ el: AXUIElement) -> CGRect? {
         var posRef: CFTypeRef?
         var sizeRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(el, kAXPositionAttribute as CFString, &posRef) == .success,
@@ -1970,7 +2069,7 @@ enum Caret {
         guard AXValueGetValue(posRef as! AXValue, .cgPoint, &pt),
               AXValueGetValue(sizeRef as! AXValue, .cgSize, &sz),
               sz.width > 1, sz.height > 1 else { return nil }
-        return convertAXRect(CGRect(origin: pt, size: sz), maxHeight: 4000)
+        return CGRect(origin: pt, size: sz)
     }
 
     private static func axRole(_ el: AXUIElement) -> String {

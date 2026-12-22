@@ -45,6 +45,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
     private let copy: (String) -> Void
     private let captureDestination: () -> PasteFocus?
     private var regularDestination: PasteFocus?
+    private var recoveryEditor: NativeTextDelivery?
 
     init(recentEntries: @escaping () -> [HistoryEntry] = { History.items },
          hotkeys: @escaping () -> [UInt16] = { Settings.current.hotkeyCodes },
@@ -145,6 +146,12 @@ final class MenuBar: NSObject, NSMenuDelegate {
 
     private func prepareRetype() {
         regularDestination = captureDestination()
+        recoveryEditor = nil
+        if let focus = regularDestination, focus.native == nil, recentEntries().contains(where: \.needsPasteRecovery),
+           let editor = NativeTextDelivery.capture(target: focus.target, element: focus.element),
+           editor.selectedText == nil {
+            recoveryEditor = editor
+        }
         retypeAction.prepare()
     }
 
@@ -188,8 +195,8 @@ final class MenuBar: NSObject, NSMenuDelegate {
         let recovery = entries.first { $0.id == preferredRecovery && $0.needsPasteRecovery }
             ?? entries.first(where: \.needsPasteRecovery)
         if let recovery {
-            if regularDestination?.native != nil {
-                targetMenu.addItem(retypeLine(recovery, hint: "重新输入未发送结果"))
+            if regularDestination?.native != nil || recoveryEditor != nil {
+                targetMenu.addItem(retypeLine(recovery, hint: "重新输入未发送结果", editor: recoveryEditor))
             }
             targetMenu.addItem(recentLine(recovery.text, width: 200, hint: "复制未发送结果") { [copy] in copy(recovery.text) })
         }
@@ -239,7 +246,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
         return m
     }
 
-    private func retypeLine(_ entry: HistoryEntry, hint: String) -> NSMenuItem {
+    private func retypeLine(_ entry: HistoryEntry, hint: String, editor: NativeTextDelivery? = nil) -> NSMenuItem {
         let beforeMenu = regularDestination
         return recentLine(entry.text, width: 200, hint: hint) { [weak self] in
             guard let self else { return }
@@ -247,7 +254,10 @@ final class MenuBar: NSObject, NSMenuDelegate {
             let destination = self.anchorForRetype(beforeMenu)
             let current = self.retypeIsCurrent?(entry) ?? { true }
             self.retypeAction.send(entry.text, regular: { [weak self] _ in
-                if current() { self?.onRetype?(entry, nil, destination) }
+                if current() {
+                    let valid: RetypeAction.Valid? = editor.map { snapshot in { snapshot.insertionUnchanged() } }
+                    self?.onRetype?(entry, valid, destination)
+                }
             }, remote: { [weak self] _, valid in
                 if current() { self?.onRetype?(entry, valid, nil) }
             }, cancelled: { [weak self] in

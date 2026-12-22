@@ -1,0 +1,504 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>按住说怎么改 · NB 输入法</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#182e2b;--mute:#5d6e6a;--soft:#eef3ef;--teal:#106855;--line:#dfe6e1;--lime:#c0efcf;--paper:#f6f7f4}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft Yahei",sans-serif;-webkit-font-smoothing:antialiased}
+button,textarea{font:inherit;color:inherit}button{display:inline-flex;align-items:center;justify-content:center;gap:7px;border:0;background:transparent;padding:0;cursor:pointer;transition:box-shadow .16s,transform .16s}button:hover{background:#1e624410}button:active{transform:translateY(1px)}
+button:focus-visible,textarea:focus-visible{outline:3px solid #4699f7;outline-offset:3px}
+button:disabled{opacity:.4;cursor:default}svg{display:block;flex:none}h1,h2,p{margin:0}b,strong{font-weight:600}
+header,main{width:min(1160px,93%);margin:auto}header,.row,.bar,.intro,.actions,.track,.brand{display:flex;align-items:center}header,.bar,.intro,.track{justify-content:space-between}
+header{height:76px;border-bottom:1px solid var(--line)}
+.brand{font-size:17px;font-weight:650;letter-spacing:-.4px;gap:10px}
+.logo{background:#143e34;color:#b8f7cf;width:33px;height:33px;border-radius:10px;display:grid;place-items:center}
+.brand small{color:var(--mute);font-size:13px;font-weight:450;letter-spacing:.3px;border-left:1px solid #cfd7d2;padding-left:16px;margin-left:6px}
+.tools{gap:12px}.tool{font-size:14px;padding:8px 12px;border-radius:10px}.outline{border:1px solid #cbd6ce;background:#fff}
+.intro{margin:34px 0 25px;gap:24px;flex-wrap:wrap}
+h1{font-size:clamp(26px,3.2vw,38px);line-height:1.25;font-weight:650;letter-spacing:-1.4px}
+.intro p{color:var(--mute);font-size:15px;margin-top:9px}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 324px;gap:20px}
+.scene{position:relative;isolation:isolate;overflow:hidden;border-radius:24px;background:#8bb3a7;display:flex;flex-direction:column;align-items:center;min-height:532px;box-shadow:inset 0 0 0 1px #245b4414}
+.land{position:absolute;inset:0;width:100%;height:100%;z-index:-2}
+.menubar{width:100%;background:#fffcf142;backdrop-filter:blur(9px);padding:0 20px;height:34px;justify-content:space-between;font-size:12px;color:#1f3a32;gap:12px}
+.menubar .row{gap:16px}.menubar svg{width:16px}
+.desk{width:min(88%,620px);margin:49px auto 38px;text-align:left;display:flex;align-items:center;flex-direction:column;gap:16px}
+.scene[data-phase=preview] .desk,.scene[data-phase=clarify] .desk{margin:27px auto 26px}
+.window{width:100%;background:#fffefa;box-shadow:0 23px 46px -16px #172c2852,0 0 0 1px #344b3320,inset 0 1px #fff;border-radius:16px;overflow:hidden}
+.titlebar{position:relative;border-bottom:1px solid #26392310;height:44px;justify-content:center;background:#f7f6f1;color:#66716a;font-size:13px;gap:7px}
+.lights{display:flex;gap:7px;position:absolute;left:17px}.lights i{width:11px;height:11px;border-radius:50%;background:#fb6b62}.lights i+i{background:#f6c351}.lights i:last-child{background:#5aca79}
+.content{padding:22px 32px 23px;font-size:clamp(17px,1.55vw,20px);line-height:1.86;color:#20312d;letter-spacing:.02em;overflow-wrap:anywhere}
+.context{font-size:.88em;color:#727b77}.target{margin:12px 0 15px;min-height:1lh}
+mark,del,ins,.amb{padding:2px 0;border-radius:3px;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+mark{color:#183442;background:#cde4fd}del{color:#99432c;background:#ffe8dd;text-decoration-thickness:1.3px}ins{color:#075f48;background:#cef2de;text-decoration:none;border-bottom:1.5px solid #419e80}.amb{background:#ffe39d;padding:2px 3px;color:#6e4506}
+.track{gap:12px;flex-wrap:wrap;margin-top:10px;padding:12px 0 0;border-top:1px solid #e9ebe7;font-size:12px;letter-spacing:0;color:#65736e;line-height:1.4}
+.track span{display:flex;gap:6px;align-items:center}.track .label{color:var(--teal);font-weight:550}
+.dark{display:flex;flex-direction:column;align-items:center;gap:12px;margin-top:7px;width:100%}
+.capsule{padding:8px 19px 8px 9px;background:#142723f7;color:white;border-radius:40px;box-shadow:0 10px 26px #122d2955,inset 0 0 0 1px #ffffff35;gap:12px;font-size:16px;font-weight:520}
+.capsule:hover{background:#163e34;transform:translateY(-2px)}
+.mic{background:var(--lime);color:#113c31;border-radius:50%;width:38px;height:38px;display:grid;place-items:center}
+kbd{border:1px solid #ffffff52;color:#ebfff4bd;padding:2px 7px;border-radius:6px;font-family:inherit;font-size:12px}
+.caption{overflow-wrap:anywhere;max-width:100%;color:#fff;font-size:13px;letter-spacing:.3px;text-shadow:0 1px 5px #0d292a,0 0 14px #0b2426}
+.sound{display:flex;align-items:center;gap:3px;height:30px}.sound i{width:3px;height:22px;border-radius:5px;background:#a8f7c8;animation:pulse .65s ease-in-out infinite alternate}
+@keyframes pulse{from{transform:scaleY(.22)}to{transform:scaleY(1)}}
+.float{width:100%;padding:15px 18px;border:1px solid #fff9;background:#fffff9f7;box-shadow:0 16px 30px #122d2933;border-radius:16px;font-size:14px;backdrop-filter:blur(20px)}
+.float>.bar{margin-bottom:10px;gap:10px}.eyebrow{font-weight:650;display:inline-flex;gap:7px;align-items:center;color:var(--teal)}
+.sub{font-size:12px;color:var(--mute)}
+.actions{gap:7px;flex-wrap:wrap;justify-content:flex-end}.actions .left{margin-right:auto}
+.small,.apply,.chip{border-radius:9px;font-size:14px;padding:8px 13px;min-height:36px;line-height:1.35}
+.small{background:#e9eeea}.small:hover,.chip:hover{background:#d6e7de}.apply{background:#12604e;color:#fff;font-weight:550}.apply:hover{background:#184439}.chip{background:white;border:1px solid #d7e1da}
+.chip[aria-pressed=true]{background:#e2f4e9;color:#12604e;border-color:#82b9a2}
+.patch{display:flex;flex-wrap:wrap;gap:7px;margin-bottom:12px}.patch .chip{font-size:13px}
+.notice{background:#132f29f7;color:white;box-shadow:0 10px 25px #0b23193d;gap:14px;border-radius:18px;padding:11px 15px;flex-wrap:wrap;justify-content:center}
+.notice button{color:#acfacd;font-weight:600;padding:4px}.notice .row{gap:6px}
+aside{background:#fff;border-radius:23px;border:1px solid var(--line);padding:24px;display:flex;flex-direction:column;gap:15px;min-width:0}
+h2{font-size:21px;line-height:1.35;font-weight:630;letter-spacing:-.6px}
+aside .bar{gap:4px}aside .bar>span{color:#61726b;font-size:12px;display:flex;align-items:center;gap:5px}
+aside p{font-size:14px;color:var(--mute);margin-top:6px}.examples{display:grid;gap:9px}
+.example{display:flex;justify-content:space-between;align-items:center;gap:8px;text-align:left;border-radius:13px;padding:12px 14px;border:1px solid #e3e9e4;line-height:1.45;background:#fff}
+.example small{display:block;font-size:12px;margin-bottom:4px;color:#65766d}
+.example .play{background:var(--soft);color:#34604f;width:29px;height:29px;display:grid;place-items:center;border-radius:50%;flex:none}
+.example:hover{background:#f6faf6;border-color:#b1ccc0}.example[aria-pressed=true]{border-color:#6fa68d;background:#edf7f0}.example[aria-pressed=true] small{color:var(--teal)}.example[aria-pressed=true] .play{background:var(--teal);color:white}
+.custom{border-top:1px solid var(--line);padding-top:12px;display:grid;gap:9px;margin-top:auto}
+.custom .tool{justify-content:space-between;font-weight:500;padding:6px 2px}.custom .tool:hover{background:transparent;color:var(--teal)}
+textarea{resize:vertical;display:block;width:100%;font-size:16px;padding:11px 13px;min-height:76px;border-radius:10px;border:1px solid #c8d5cd;background:#fcfdfa}
+.foot{display:grid;grid-template-columns:auto 1fr auto;gap:15px;align-items:center;padding:23px 4px 26px}
+.foot .emblem{width:40px;height:40px;border-radius:13px;display:grid;place-items:center;background:#e3ede7;color:#235b47}
+.foot p{color:var(--mute);font-size:14px;margin-top:2px}.foot .tool{color:var(--teal)}.note{color:#68776e;border-top:1px solid var(--line);padding:17px 0 25px;font-size:12px}
+[hidden]{display:none!important}
+@media(max-width:1050px){.intro{gap:16px}nav button{padding:11px 13px}.lab{grid-template-columns:minmax(0,1fr) 292px;gap:14px}aside{padding:19px}.desk{width:92%}.content{padding:19px 23px}.menubar{padding:0 14px}}
+@media(max-width:850px){header,main{width:min(94%,710px)}header{height:63px}.intro{margin:24px 0 17px}.intro p{margin-top:6px}.lab{grid-template-columns:1fr}.scene{min-height:470px}.desk{margin:32px auto}.examples{grid-template-columns:1fr 1fr}nav{width:100%}nav button{flex:1}.foot{grid-template-columns:auto 1fr}.foot .tool{grid-column:2;justify-self:start;padding:0}.menubar .row{gap:11px}}
+@media(max-width:560px){header,main{width:calc(100% - 26px)}header{height:57px}.brand{font-size:15px;gap:7px}.brand small,.hide,.menubar .row>span,kbd{display:none}.tools{gap:0}.tool{padding:8px;font-size:13px}.logo{width:29px;height:29px}.intro{margin:17px 0 12px;gap:14px}.intro p{font-size:13px}nav{gap:2px;padding:4px}nav button{font-size:14px;gap:6px;padding:10px 0}nav button b{font-size:11px}
+.scene{min-height:388px;border-radius:17px}.menubar{height:29px}.desk,.scene[data-phase] .desk{margin:20px auto;gap:12px;width:93%}.content{padding:14px 16px;font-size:16px;line-height:1.72}.target{margin:8px 0 12px}.titlebar{height:36px;font-size:12px}.lights{left:12px;gap:4px}.lights i{width:9px;height:9px}.track{font-size:11px;gap:4px}.caption{font-size:12px}.capsule{font-size:15px}.dark{gap:7px;margin-top:1px}
+.float{padding:13px}.float>.bar{flex-wrap:wrap;gap:3px}.choice{gap:9px}.choice b{max-width:4em}.actions{gap:6px}.apply,.small,.chip{font-size:13px;padding:9px 10px;min-height:39px}
+aside{border-radius:17px;padding:16px;gap:12px}h2{font-size:18px}aside p{font-size:13px}.examples{gap:7px}.example{font-size:14px;padding:10px;position:relative;align-items:flex-start}.example .play{position:absolute;top:10px;right:9px;width:19px;height:19px}.example small{margin-bottom:7px}.foot{gap:10px;align-items:start;padding:19px 0}.foot .emblem{width:31px;height:31px;border-radius:10px}.foot p{font-size:13px}dialog{padding:18px}.draft{font-size:16px}}
+@media(max-width:365px){.tools .tool{padding:7px 5px}.tools svg{display:none}.example .play{display:none}nav button{gap:3px;font-size:13px}.content{padding:12px}.notice{font-size:13px;gap:8px}.small,.chip,.apply{padding:9px}.track span svg{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+a{color:var(--teal);text-decoration:none}a:hover{text-decoration:underline}
+.intro{margin:27px 0 22px}.intro p{margin-top:7px}
+.desk,.scene[data-phase] .desk{margin:40px auto 30px;gap:17px}
+.target{white-space:pre-wrap}
+#dock{width:100%;position:relative;text-align:center;display:grid;justify-items:center;gap:13px}
+#hold{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;min-width:189px}
+#hold *{pointer-events:none}
+#hold:hover,#hold:active{transform:none}
+#hold.active{background:#0b4d40;box-shadow:0 0 0 5px #bbf5d65e,0 8px 24px #11393155}
+#panel{position:relative;width:min(462px,100%);text-align:left;background:#fcfffbfa;padding:18px 20px;border:1px solid #fff;border-radius:20px;box-shadow:0 10px 44px #0f362e40,0 1px 4px #1539291a;animation:appear .18s ease-out;z-index:2}
+@keyframes appear{from{opacity:0;transform:translateY(5px) scale(.99)}}
+#panel:after{content:"";display:block;position:absolute;bottom:-6px;left:calc(50% - 6px);width:12px;height:12px;transform:rotate(45deg);background:#fcfffb}
+.quote{padding:8px 12px;border-radius:3px 8px 8px 3px;border-left:3px solid #81ad9b;background:#eaf1ec;font-size:14px;color:#465c54;line-height:1.65;overflow-wrap:anywhere;max-height:5.5em;overflow:auto}
+.question{font-size:19px;margin:15px 0 9px;font-weight:600;letter-spacing:-.5px;gap:9px;display:flex;align-items:center}
+#heard{border-top:1px solid var(--line);padding-top:12px;font-size:16px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:6em;overflow:auto}
+#heard:empty:before{content:"直接说就好，比如「把三点改成四点」";font-size:14px;color:var(--mute)}
+#heard:not(:empty):after{content:"";margin-left:3px;border-right:2px solid #128062}
+.sound{height:23px;gap:2px}.sound i{background:#248765}
+.scene[data-phase=listen] .window{opacity:.6;filter:saturate(.7)}.window{transition:opacity .16s}
+#controls{width:100%;text-align:left}
+#controls:empty{display:none}.scene[data-phase=listen] #controls{visibility:hidden}
+#controls .float{padding:14px 16px}
+.heardLine{font-size:13px;color:#51685f;overflow-wrap:anywhere;display:flex;gap:7px;align-items:baseline;line-height:1.5;margin-bottom:11px}
+.heardLine svg{align-self:flex-start;margin-top:2px}
+#controls .actions{justify-content:space-between}
+#controls .actions .row{gap:6px;flex-wrap:wrap}.example{font-size:14px;padding:11px 13px}
+.example small{margin-bottom:3px}.examples{gap:8px}
+#hint{text-align:center;max-width:100%;overflow-wrap:anywhere}
+#controls .bar{gap:8px;flex-wrap:wrap}
+#guide{color:var(--mute);font-size:12px;margin:8px 0 10px}
+#send{width:100%}
+#meta{font-size:13px;font-weight:500;color:var(--teal);max-width:34ch}
+#meta .row{gap:6px}
+#history{color:#235848;font-size:13px;cursor:pointer;padding:8px;margin-left:auto}
+#rubric{font-size:13px;text-align:center;display:flex;justify-content:center;align-items:center;gap:10px;flex-wrap:wrap;margin-top:22px}
+#rubric span{display:flex;align-items:center;gap:6px}
+#rubric span.current{color:var(--teal);font-weight:650}
+#rubric span.current:before{content:"";height:7px;width:7px;background:#338962;border-radius:50%}
+#rubric svg{color:#749585}
+aside{padding:21px;gap:13px}
+@media(max-width:850px){.desk,.scene[data-phase] .desk{margin:28px auto}.intro{margin:20px 0 16px}#meta{display:none}}
+@media(max-width:560px){.desk,.scene[data-phase] .desk{margin:19px auto;gap:12px}#panel{padding:13px 15px}.intro{margin:17px 0 14px}.quote{font-size:13px}.question{font-size:17px;margin:10px 0 8px}#heard{font-size:15px;padding-top:9px;max-height:4em}#heard:empty:before{font-size:13px}.tools a{padding-right:4px}#controls .float{padding:12px}.actions .row{gap:4px}#rubric{margin-top:14px;font-size:12px;gap:5px}#rubric svg{width:12px}aside{padding:14px}#hint{font-size:12px}.example{padding:10px}.scene{min-height:384px}#dock{gap:9px}.foot{padding:17px 0}}
+
+#status:empty{display:none}
+#dock{margin-top:-60px;z-index:1;display:flex;flex-direction:column;align-items:center;min-width:0}
+#panel .panelTitle{margin-bottom:10px}
+#panel .quote{font-size:16px;line-height:1.7;max-height:8em;white-space:pre-wrap}
+#panel .sub{font-size:12px}
+#panel kbd{display:inline;font-family:inherit;color:inherit;opacity:.8;border:0;padding:0}
+#panel .heardLine{margin:10px 0}
+#panel .actions{gap:6px;justify-content:flex-start}
+#panel .actions .apply{margin-left:auto}
+#panel .actions button{padding:8px 11px}
+#panel .prompt{margin:10px 0;font-size:14px;color:#89521c}
+#receipt:empty{display:none}
+.desk,.scene[data-phase] .desk{margin:28px auto;gap:0}
+.window .content{padding:17px 28px 24px}
+.window .target{margin:10px 0}
+.window .context:last-of-type{padding-bottom:8px}
+.scene{min-height:555px}
+.scene[data-phase=idle] #panel[hidden]~#hold,.scene[data-phase=done] #receipt{margin-top:96px}
+.scene[data-phase=listen] .window{opacity:1;filter:none}
+.scene[data-phase=listen] #controls{display:none}
+#hint{font-size:13px}
+#hold{min-height:50px}
+@media(max-width:560px){.window .content{padding:14px 17px 25px}.desk,.scene[data-phase] .desk{margin:17px auto}.scene{min-height:430px}#panel .quote{font-size:15px}#panel .actions button{font-size:13px;padding:8px 9px}#hint{font-size:12px}#dock{margin-top:-50px}#panel .actions .apply{margin-left:0}.scene[data-phase=idle] #panel[hidden]~#hold,.scene[data-phase=done] #receipt{margin-top:77px}}
+#hold.pending{box-shadow:0 0 0 3px #baf4cf88,0 8px 24px #133e3740}
+#hold.pending .mic{position:relative}
+#hold.pending .mic::after{content:"";position:absolute;inset:-4px;border:2px solid #c5f4d3;border-right-color:transparent;border-radius:50%;animation:press-turn var(--hold-time) linear}
+@keyframes press-turn{from{transform:rotate(-270deg)}to{transform:rotate(0)}}
+#holdLabel{white-space:nowrap}
+#hold kbd{white-space:nowrap}
+@media(max-width:365px){#hold{font-size:14px;gap:8px}}
+</style>
+</head>
+<body>
+<header>
+ <div class="brand"><span class="logo" data-icon="wave"></span>NB 输入法<small>选区编辑 · 面板预览</small></div>
+ <div class="tools row"><a class="tool" href="compare.html">上一轮方案</a><button class="tool outline" id="reset"><span data-icon="reset"></span>重置</button></div>
+</header>
+<main>
+ <div class="intro"><div><h1>按住，说说你想怎么改</h1><p>按住空格说要求，松开看预览。再短按一次确认，长按继续改。</p></div>
+  <div id="meta"><div class="row"><span data-icon="mute"></span>模拟口述 · 不使用麦克风</div></div>
+ </div>
+ <div class="lab">
+<section class="scene" aria-label="模拟桌面">
+   <svg class="land" viewBox="0 0 900 620" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+    <defs>
+     <linearGradient id="sky" x2=".1" y2="1"><stop stop-color="#8fc4c7"/><stop offset=".36" stop-color="#fae8bd"/><stop offset=".58" stop-color="#f4cb97"/><stop offset="1" stop-color="#447c77"/></linearGradient>
+     <linearGradient id="mist" x2=".2" y2="1"><stop stop-color="#588e86"/><stop offset="1" stop-color="#bdd3b1"/></linearGradient>
+     <linearGradient id="lake" x2=".1" y2="1"><stop stop-color="#9bbab0"/><stop offset="1" stop-color="#275d5d"/></linearGradient>
+     <radialGradient id="light"><stop stop-color="#fff3b6" stop-opacity=".98"/><stop offset="1" stop-color="#fcd989" stop-opacity="0"/></radialGradient>
+     <filter id="grain"><feTurbulence baseFrequency=".52" numOctaves="3" stitchTiles="stitch"/></filter>
+    </defs>
+    <path fill="url(#sky)" d="M0 0h900v620H0z"/>
+    <circle cx="842" cy="161" r="225" fill="url(#light)"/><circle cx="842" cy="161" r="32" fill="#fff9df"/>
+    <g id="ranges"></g>
+    <path fill="url(#lake)" d="M0 433h900v190H0z"/>
+    <g id="water"></g><g id="trees"></g>
+    <path filter="url(#grain)" d="M0 0h900v620H0z" opacity=".135"/>
+   </svg>
+   <div class="menubar row"><div class="row"><strong>备忘录</strong><span>文件</span><span>编辑</span><span>显示</span></div><div class="row"><span data-icon="wave"></span><span data-icon="wifi"></span><span data-icon="battery"></span>周二 10:24</div></div>
+   <div class="desk">
+    <div class="window">
+     <div class="titlebar row"><div class="lights"><i></i><i></i><i></i></div><span data-icon="note"></span>项目组通知 · 草稿</div>
+     <div class="content"><div class="context">大家好，</div><div class="target" id="text"></div><div class="context">有问题随时联系我。</div><div class="track" id="status"></div></div>
+    </div>
+    <div id="dock">
+     <section id="panel" hidden aria-label="NB 输入法修改面板">
+      <div class="bar panelTitle"><b class="eyebrow"><span data-icon="wave"></span>NB 输入法</b><span class="sub" id="modeLabel"></span></div>
+      <div id="quote" class="quote"></div>
+      <div id="listening">
+       <div class="question"><span class="sound" id="wave"></span><span id="question">你想怎么改？</span></div>
+       <div id="heard"></div>
+      </div>
+      <div id="controls" aria-live="polite"></div>
+     </section>
+     <div id="receipt" aria-live="polite"></div>
+     <button id="hold" class="capsule" aria-label="按住说话，松开预览"><span class="mic" data-icon="mic"></span><span id="holdLabel">按住说话</span><kbd>空格</kbd></button>
+     <div id="hint" class="caption" role="status"></div>
+    </div>
+   </div>
+  </section>
+  <aside>
+   <div><div class="bar"><h2>试试这样说</h2><span>模拟口述</span></div><p>用数字键 1–5 试不同的口述，或按住空格跟着提示体验。</p></div>
+   <div class="examples" id="examples"></div>
+   <div class="custom"><button class="tool" id="custom" aria-expanded="false">自己写一句修改要求　/<span data-icon="plus"></span></button>
+    <form hidden id="customForm"><textarea aria-label="模拟口述内容" id="copy" maxlength="96" placeholder="把二楼改成会议室"></textarea><p id="guide">可试「把 X 改成 Y」「不是 X，是某某的 Y」。本页用本地规则模拟，没听懂时会保留原文。</p><button class="apply" id="send" disabled>模拟这句话</button></form>
+   </div>
+  </aside>
+ </div>
+ <div id="rubric"><span>已选中</span><i data-icon="right"></i><span>按住说要求</span><i data-icon="right"></i><span>面板预览</span><i data-icon="right"></i><span>短按确认</span></div>
+ <div class="foot"><div class="emblem" data-icon="chat"></div><div><b>只用空格键试一轮</b><p>长按改名字，松开看第一稿。再长按改时间，松开看第二稿。满意了轻点一下空格，不想改就按 Esc。</p></div></div>
+ <p class="note">空格键和屏幕上的语音键都能试。预览时按住满 0.3 秒进入追改，约半秒后开始模拟口述。未说话就松开，保留上一稿。回车也可确认，按 / 可自己写一句要求。本页不录音、不调用模型，不会改动实际文稿。</p>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const paths={
+ wave:'M3 10v4m4-9v14M12 2v20m5-16v12m4-8v4',reset:'M3 11a9 9 0 1 1 2.4 7M3 4v7h7',chat:'M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10l-6 4v-4a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2M7 9h10M7 13h6',note:'M5 3h14v18H5ZM5 8h14m-11 4h8m-8 4h6',
+ wifi:'M2 8q10-8 20 0M6 12q6-5 12 0M10 16q2-2 4 0M12 19h.01',battery:'M2 6h18v12H2Zm20 4v4M5 9h12v6H5z',mic:'M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0ZM5 11v1a7 7 0 0 0 14 0v-1M12 19v3',mute:'M9 5a3 3 0 0 1 6 1v6M9 9v3a3 3 0 0 0 4 3M5 11v1a7 7 0 0 0 12 5M19 13v-2M12 19v3M3 3l18 18',
+ plus:'M5 12h14M12 5v14',x:'M5 5l14 14M19 5 5 19',check:'M4 12l5 5L20 6',right:'M4 12h16m-6-6 6 6-6 6',left:'M20 12H4m6-6-6 6 6 6',pen:'m4 16 12-12 4 4L8 20H4Zm10-10 4 4',layers:'M2 7l10-5 10 5-10 5L2 7Zm0 5 10 5 10-5M2 17l10 5 10-5',lock:'M5 10h14v11H5ZM8 10V7a4 4 0 1 1 8 0v3',undo:'M4 10h10q7 0 7 8M9 5l-5 5 5 5'
+};
+const icon=(name,w=16)=>'<svg aria-hidden="true" width="'+w+'" height="'+w+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="'+(name==='wave'?2.5:1.8)+'" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[name]+'"/></svg>';
+document.querySelectorAll('[data-icon]').forEach(el=>el.innerHTML=icon(el.dataset.icon,el.classList.contains('logo')?22:16));
+function landscape(){
+ let seed=19;
+ const rnd=()=>((seed=seed*16807%2147483647)/2147483647);
+ function ridge(y,a,n,c,forest=0){
+  let d='M-5 630',j=0,pines='';
+  for(let x=-5;x<=906;x+=3){
+   j=j*.9+(rnd()-.5)*4;
+   const h=y+a*Math.sin(x/142+n)+14*Math.cos(x/69+n)+6*Math.sin(x/21+n)+j;
+   d+='L'+x+' '+h.toFixed(1);
+   if(forest){
+    const t=(.1+rnd())*forest*(.3+Math.abs(x-475)/430);
+    pines+='M'+x+' '+(h+5).toFixed(1)+'l-4 0 3 -'+(t*.61).toFixed(1)+' -1 2 2 -'+(t*.39+6).toFixed(1)+' 2 '+(t*.39+6).toFixed(1)+' -1 -2 3 '+(t*.61).toFixed(1)+'Z';
+   }
+  }
+  $(forest?'trees':'ranges').innerHTML+='<path fill="'+c+'" d="'+d+'V630Z'+pines+'"/>';
+ }
+ ridge(271,53,3.7,'#a8b6a1');ridge(325,57,4.6,'#85a69c');ridge(360,50,5.3,'url(#mist)');ridge(407,50,4.2,'#568782');
+ let water='';
+ for(let i=0;i<240;i++){const x=rnd()*900;water+='M'+x.toFixed()+' '+(433+rnd()*187).toFixed()+'h'+(rnd()*53).toFixed()}
+ $('water').innerHTML='<path stroke="#ffeace" opacity=".27" d="'+water+'"/>';
+ ridge(507,82,4.3,'#356b62',16);ridge(569,98,4.7,'#205349',36);ridge(618,105,4.9,'#103d37',55);
+}
+landscape();
+const original='周五下午三点在二楼开会，周五中午前请林晨把方案发给我。';
+const cues=[
+ ['纠正人名','林晨的晨，不是这个晨，是星辰的辰。'],
+ ['边说边改','把三点改成四点，哦不，还是五点吧。'],
+ ['调整语气','最后一句有点硬，能不能客气点？'],
+ ['需要确认','把周五改成周四。'],
+ ['不说话','']
+];
+const scene=document.querySelector('.scene'),hold=$('hold');
+const esc=s=>s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+const button=(id,label,css='small')=>'<button class="'+css+'" data-action="'+id+'">'+label+'</button>';
+const msg=s=>'<div class="heardLine">'+icon('mic',15)+'<span>'+esc(s)+'</span></div>';
+
+let phase='idle',draft=original,clean=false,utterance='',chosen=0,custom='',current=null,matching=null,tip='',past=[];
+const HOLD_MS=300, SPEECH_MS=520;
+hold.style.setProperty('--hold-time',HOLD_MS+'ms');
+let timer=0,autoTimer=0,transcript=0,holdTimer=0;
+$('wave').innerHTML=[9,16,22,12,20,14,7].map((n,i)=>'<i style="height:'+n+'px;animation-delay:-'+(i*117%600)+'ms"></i>').join('');
+const selected=()=>chosen===-1?custom:cues[chosen][1];
+function nextLine(){
+ if(phase==='ask')return matching.from==='周五'&&matching.count===2&&draft.includes('开会')&&draft.includes('中午前')?'只改交稿期限':'第一处';
+ if(phase!=='preview')return selected();
+ if(draft.includes('三点'))return cues[1][1];
+ if(draft.includes('林晨'))return cues[0][1];
+ if(draft.includes('请林'))return cues[2][1];
+ if(draft.includes('二楼'))return '把二楼改成三楼';
+ if(draft.includes('三楼'))return '把三楼改成二楼';
+ return '把周五改成周四。';
+}
+const initial=()=>draft===original?'idle':'preview';
+function samples(){
+ $('examples').innerHTML=cues.map(([title,line],i)=>'<button class="example" data-cue="'+i+'" aria-pressed="'+(i===chosen)+'"><span><small>'+(i+1)+'　'+title+'</small>'+(line||'按住后直接松手')+'</span><span class="play">'+(line?'<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4 2L14 8 4 14Z"/></svg>':icon('mute',15))+'</span></button>').join('');
+}
+// The example is short. A character diff keeps names, punctuation and surrounding text in place.
+function diff(a,b){
+ const x=Array.from(a),y=Array.from(b),m=x.length,n=y.length;
+ const l=Array.from({length:m+1},()=>new Uint16Array(n+1));
+ for(let i=m-1;i>=0;i--)for(let j=n-1;j>=0;j--)
+  l[i][j]=x[i]===y[j]?1+l[i+1][j+1]:Math.max(l[i+1][j],l[i][j+1]);
+ let out='',del='',ins='',i=0,j=0;
+ function flush(){if(del)out+='<del>'+esc(del)+'</del>';if(ins)out+='<ins>'+esc(ins)+'</ins>';del='';ins=''}
+ while(i<m||j<n){
+  if(i<m&&j<n&&x[i]===y[j]){flush();out+=esc(x[i++]);j++}
+  else if(j===n||(i<m&&l[i+1][j]>=l[i][j+1]))del+=x[i++];
+  else ins+=y[j++];
+ }
+ flush();return out;
+}
+function view(){
+ const preview=phase==='preview',ask=phase==='ask',final=phase==='done';
+ scene.dataset.phase=phase;hold.hidden=final;
+ $('panel').hidden=!(preview||ask||tip&&!final);
+ $('listening').hidden=true;
+ $('modeLabel').textContent=ask?'确认范围':preview?'第 '+past.length+' 稿 · 尚未写入':'原文保留';
+ hold.classList.remove('active','pending');
+ $('holdLabel').textContent=ask?'按住补充':preview?'短按确认 · 长按继续改':'按住说话';
+ hold.setAttribute('aria-label',preview?'短按确认替换，长按继续修改':ask?'按住补充修改范围':'按住说话，松开预览');
+ let controls='';
+ $('quote').innerHTML=clean||!preview?esc(draft):diff(original,draft);
+ if(preview){
+  controls=msg(utterance)+'<div class="actions">'+button('cancel','取消 <kbd>Esc</kbd>')+
+   button('clean',(clean?'看改动':'看改后')+' <kbd>D</kbd>')+
+   (past.length>1?button('back','上一稿 <kbd>←</kbd>'):'')+
+   button('apply','确认替换','apply')+'</div>';
+ }
+ if(ask){
+  $('quote').innerHTML=draft.split(matching.from).map(esc).join('<span class="amb">'+esc(matching.from)+'</span>');
+  const scope=matching.from==='周五'&&matching.count===2&&draft.includes('开会')&&draft.includes('中午前')?['开会时间','交稿期限']:Array.from({length:matching.count},(_,i)=>'第 '+(i+1)+' 处');
+  controls='<div class="bar"><b>哪一处改成「'+esc(matching.to)+'」？</b>'+button('skip','返回 <kbd>Esc</kbd>','tool')+'</div><div class="actions">'+scope.map((s,i)=>button('which'+i,(i<9?'<kbd>'+(i+1)+'</kbd> ':'')+s,'chip')).join('')+button('all','<kbd>0</kbd> 全部','chip')+'</div>';
+ }
+ if(tip&&!final)controls='<div class="prompt">'+esc(tip)+'</div>'+controls;
+ $('controls').innerHTML=controls;
+ $('receipt').innerHTML=final?'<div class="notice row"><span class="row">'+icon('check')+'已替换</span>'+button('undo','撤销 ⌘Z','')+button('restart','重试 R','')+'</div>':'';
+ const text=$('text');
+ if(!text.childNodes.length||final!==(text.dataset.applied==='yes')){
+  text.innerHTML=final?esc(draft):'<mark>'+original+'</mark>';
+  text.dataset.applied=final?'yes':'no';
+ }
+ $('hint').textContent=final?'':nextLine()?(ask||preview?'长按模拟 · “':'模拟口述 · “')+nextLine()+'”':'模拟静默 · 松手即收起';
+ progress(final?3:(preview||ask)?2:0);
+}
+function progress(n){document.querySelectorAll('#rubric span').forEach((s,i)=>s.classList.toggle('current',i===n))}
+function clear(){
+ clearTimeout(timer);clearTimeout(autoTimer);clearInterval(transcript);clearTimeout(holdTimer);
+ current=null;
+}
+function reset(){
+ clear();draft=original;clean=false;phase='idle';tip='';utterance='';matching=null;past=[];chosen=0;custom='';samples();view();
+}
+function begin(kind,id=null,started=performance.now()){
+ if(current||phase==='done')return;
+ if(document.activeElement?.matches('button,a'))document.activeElement.blur();
+ const speech=kind==='auto'?selected():nextLine();
+ // Only a fresh, deliberate press on an existing preview can commit it.
+ const pending=phase==='preview'&&kind!=='auto';
+ current={kind,id,speech,hasInput:false,started,pending};
+ if(pending){
+  hold.classList.add('pending');
+  $('holdLabel').textContent='松开确认 · 按住继续改';
+  holdTimer=setTimeout(listen,HOLD_MS);
+ }else listen();
+}
+function listen(){
+ if(!current)return;
+ const {kind,speech,pending}=current;
+ current.pending=false;
+ hold.classList.remove('pending');
+ scene.dataset.phase='listen';
+ $('quote').textContent=draft;
+ $('controls').innerHTML='';
+ $('modeLabel').textContent=draft===original?'选中的原文':'接着第 '+past.length+' 稿修改';
+ $('listening').hidden=false;
+ $('question').textContent=phase==='ask'?'你想改哪一处？':draft===original?'你想怎么改？':'还想怎么改？';
+ $('heard').textContent='';$('panel').hidden=false;hold.classList.add('active');
+ $('holdLabel').textContent='正在听…';
+ $('hint').textContent=phase==='preview'?'没说话就松手，保留这一稿。':'没说话就松手，原文不动。';
+ progress(1);
+ if(speech){
+  timer=setTimeout(()=>{
+   current.hasInput=true;let n=1;
+   const reveal=()=>{$('heard').textContent=speech.slice(0,n);$('heard').scrollTop=$('heard').scrollHeight;if(n>=speech.length)clearInterval(transcript);n++};
+   transcript=setInterval(reveal,Math.min(82,1100/speech.length));reveal();
+   const confirming=phase==='preview'&&/^(?:就用这版|确认替换|就这样吧)[。！]?$/.test(speech);
+   $('holdLabel').textContent=confirming?'松开替换':'松开预览';
+   $('hint').textContent=confirming?'松手将替换选区 · Esc 撤回本句':'模拟口述中 · 松手后预览整句';
+  },pending?SPEECH_MS-HOLD_MS:SPEECH_MS);
+ }
+ if(kind==='auto')autoTimer=setTimeout(finish,speech?2240:1460);
+}
+function finish(ended=performance.now()){
+ if(!current)return;
+ const {speech,hasInput,pending,started}=current;clear();tip='';
+ // A delayed timer must never turn a long hold into a tap.
+ if(pending&&phase==='preview'&&ended>=started&&ended-started<HOLD_MS){act('apply');return}
+ if(!hasInput){view();return}
+ interpret(speech);view();
+}
+function propose(next,said){
+ if(next===draft){tip='内容没变，可以换个说法。';return}
+ if(!next.trim()||next.length>240){tip='结果过长或为空，保留原文。';return}
+ past.push({draft,utterance});draft=next;utterance=said;phase=initial();clean=false;matching=null;
+ if(phase==='idle')past=[];
+}
+function replace(from,to,said){
+ if(!from||!to){tip='请再说一次，要把哪几个字改成什么？';return}
+ const count=draft.split(from).length-1;
+ if(!count){tip='没找到「'+from+'」，请再说一次。';return}
+ if(count>1){matching={from,to,count,said};phase='ask';return}
+ propose(draft.replace(from,()=>to),said);
+}
+function interpret(said){
+ const line=said.trim().replace(/[，,。！？!?\s“”「」]/g,'');
+ if(phase==='preview'&&/^(?:就用这版|确认替换|就这样吧)$/.test(line)){act('apply');return}
+ if(/^(?:取消修改|不改了)$/.test(line)){act('cancel');return}
+ if(phase==='preview'&&line==='回到上一稿'&&past.length>1){act('back');return}
+ if(phase==='ask'&&/^(?:只改)?(?:开会时间|交稿期限|第一处|第二处|两处都改|全部修改)$/.test(line)){
+  choose(/开会|第一/.test(line)?0:/交稿|第二/.test(line)?1:-1);return;
+ }
+ if(phase==='ask'){matching=null;phase=initial()}
+ if(said===cues[0][1]){replace('林晨','林辰',said);return}
+ if(said===cues[1][1]){replace('三点','五点',said);return}
+ if(said===cues[2][1]||/^(?:请|帮我)?(?:语气)?(?:再|改得|说得)?(?:客气|礼貌|委婉)(?:一点|点|一些)(?:吧)?$/.test(line)){
+  const updated=draft.replace(/请([^，。]{1,12})把方案发给我。$/,(_,name)=>'能否麻烦'+name+'把方案发给我？谢谢！');
+  propose(updated,said);return;
+ }
+ const spelling=line.match(/(?:不是|不要)(?:这个)?([\u4e00-\u9fff])(?:是|要|改成|换成)([\u4e00-\u9fff]{1,8})的([\u4e00-\u9fff])$/);
+ if(spelling&&spelling[2].includes(spelling[3])){replace(spelling[1],spelling[3],said);return}
+ const m=said.trim().match(/^(?:请|麻烦)?(?:帮我)?(?:把|将)?\s*[“「]?([^“”「」，,。]{1,32}?)[”」]?\s*(?:替换成|替换为|改成|改为|换成)\s*[“「]?([^“”「」，,。]+?)[”」]?[。]?$/);
+ if(m){replace(m[1].trim(),m[2].trim(),said);return}
+ tip='没有听懂，已保留当前内容。试说「把二楼改成三楼」。';
+}
+function choose(i){
+ const {from,to,said}=matching;
+ const parts=draft.split(from);let result=parts[0];
+ for(let p=1;p<parts.length;p++)result+=(i<0||p-1===i?to:from)+parts[p];
+ matching=null;phase=initial();propose(result,said);
+}
+function auto(i){
+ if(current&&current.kind!=='auto')return;
+ if(current)clear();
+ if(phase==='done'){draft=original;phase='idle';past=[];utterance='';clean=false}
+ chosen=i;tip='';samples();view();
+ if(scene.getBoundingClientRect().top<0||scene.getBoundingClientRect().bottom>innerHeight)scene.scrollIntoView({block:'center'});
+ begin('auto');
+}
+hold.onpointerdown=e=>{
+ if(e.button!==0||current)return;e.preventDefault();hold.setPointerCapture(e.pointerId);begin('pointer',e.pointerId,e.timeStamp);
+};
+hold.onpointerup=e=>{if(current?.kind==='pointer'&&current.id===e.pointerId)finish(e.timeStamp)};
+hold.oncontextmenu=e=>e.preventDefault();
+function abort(){if(current){clear();tip='';view()}}
+hold.onlostpointercapture=hold.onpointercancel=e=>{if(current?.kind==='pointer'&&e.pointerId===current.id)abort()};
+hold.onclick=e=>{if(e.detail===0&&!current)auto(chosen)};
+window.addEventListener('blur',abort);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)abort()});
+document.addEventListener('keydown',e=>{
+ if(e.isComposing)return;
+ if(e.target.matches('textarea,input')){
+  if(e.key==='Escape'){e.preventDefault();$('copy').blur();$('customForm').hidden=true;$('custom').setAttribute('aria-expanded','false');$('custom').lastElementChild.innerHTML=icon('plus')}
+  if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();if(!$('send').disabled)$('customForm').requestSubmit()}
+  return;
+ }
+ if((e.metaKey||e.ctrlKey)&&e.code==='KeyZ'&&phase==='done'){e.preventDefault();act('undo');return}
+ if(e.ctrlKey||e.altKey||e.metaKey)return;
+ if(!current&&!e.repeat){
+  if(e.key==='/'){e.preventDefault();if($('customForm').hidden)$('custom').click();$('copy').focus();return}
+  if(e.code==='KeyR'){reset();return}
+  if(phase==='preview'){
+   if(e.key==='Enter'&&!e.target.closest('button:focus-visible,a:focus-visible')){e.preventDefault();act('apply');return}
+   if(e.code==='KeyD'){act('clean');return}
+   if(e.key==='ArrowLeft'&&past.length>1){e.preventDefault();act('back');return}
+  }
+  if(phase==='ask'&&/^[0-9]$/.test(e.key)){
+   if(Number(e.key)<=matching.count)act(e.key==='0'?'all':'which'+(Number(e.key)-1));
+   return;
+  }
+  if(/^[1-5]$/.test(e.key)){auto(Number(e.key)-1);return}
+ }
+ if(e.key==='Escape'){
+  if(current)abort();else if(phase==='ask')act('skip');else if(phase==='preview')act('cancel');else if(tip){tip='';view()}return;
+ }
+ if(e.code==='Space'&&phase!=='done'){
+  e.preventDefault();
+  if(!e.repeat&&!current)begin('key',null,e.timeStamp);
+ }
+});
+document.addEventListener('keyup',e=>{if(e.code==='Space'&&current?.kind==='key')finish(e.timeStamp)});
+function act(a){
+ if(current)return;
+ tip='';
+ if(a==='apply'&&phase==='preview'){phase='done'}
+ if(a==='cancel'||a==='undo'||a==='restart'){
+  draft=original;phase='idle';clean=false;utterance='';past=[];matching=null;
+  chosen=0;samples();
+ }
+ if(a==='clean')clean=!clean;
+ if(a==='back'&&past.length){({draft,utterance}=past.pop());phase=initial();clean=false}
+ if(a==='skip'){matching=null;phase=initial()}
+ if(a==='all'||a.startsWith('which'))choose(a==='all'?-1:Number(a.slice(5)));
+ view();
+}
+$('examples').onclick=e=>{const b=e.target.closest('[data-cue]');if(b)auto(Number(b.dataset.cue))};
+$('controls').onclick=e=>{const b=e.target.closest('[data-action]');if(b)act(b.dataset.action)};
+$('receipt').onclick=$('controls').onclick;
+$('reset').onclick=()=>{reset();$('copy').value='';$('send').disabled=true};
+$('custom').onclick=()=>{
+ const form=$('customForm');form.hidden=!form.hidden;
+ $('custom').setAttribute('aria-expanded',!form.hidden);$('custom').lastElementChild.innerHTML=icon(form.hidden?'plus':'x');
+ if(!form.hidden)$('copy').focus();
+};
+$('copy').oninput=()=>$('send').disabled=!$('copy').value.trim();
+$('customForm').onsubmit=e=>{e.preventDefault();if(!$('copy').value.trim()||current)return;custom=$('copy').value.trim();$('copy').blur();auto(-1)};
+reset();
+</script>
+</body>
+</html>

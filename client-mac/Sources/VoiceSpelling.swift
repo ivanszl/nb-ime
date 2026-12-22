@@ -64,6 +64,20 @@ enum VoiceSpelling {
         let deleteOnly = command.isEmpty && remove != nil
         strip(#"^(?:这个|那个|这里的)?(?:人名|名字|姓名|这个字)(?:(?:写|打|听|识别|弄)?错了?|不对|改一下|应该是|应该写成|是)?"#)
 
+        // 只接受完整释字短句，避免把引述或正文里的「不是」当成操作。
+        let correction = #"^(?:(\p{Han}{1,6})的(\p{Han})[，, ]*)?不是(?:这个|那个)?(\p{Han})[，, ]*(?:应该是|是|改成|用)(\p{Han}{2,4}的\p{Han})$"#
+        if let match = try? NSRegularExpression(pattern: correction).firstMatch(in: command, range: NSRange(command.startIndex..., in: command)) {
+            let raw = command as NSString
+            let old = raw.substring(with: match.range(at: 3))
+            let hint = raw.substring(with: match.range(at: 4))
+            guard let desired = spelling(hint), Hotfix.sameHanReading(old, desired) else { return .stop("请说明要改的字") }
+            if match.range(at: 1).location != NSNotFound {
+                let name = raw.substring(with: match.range(at: 1))
+                guard Hotfix.sameHanReading(raw.substring(with: match.range(at: 2)), old) else { return .stop("请说明要改的字") }
+                command = "把\(name)的\(old)改成\(hint)"
+            } else { command = hint }
+        }
+
         // 限定「把某人（的某字）改成…」中的目标。带引号、完整文案、复合要求仍由上层处理。
         var target: String?, stated: Character?
         if let operation = command.range(of: #"替换为|替换成|改成|改为|换成|写成|(?<=的\p{Han})是"#, options: .regularExpression) {

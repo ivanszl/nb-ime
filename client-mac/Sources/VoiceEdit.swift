@@ -5,6 +5,7 @@ struct VoiceEdit {
     struct Option: Equatable {
         let label: String
         let text: String
+        var scope: String? = nil
     }
 
     enum Action: Equatable {
@@ -18,6 +19,43 @@ struct VoiceEdit {
     let unchanged: () -> Bool
     let service: URL?
     let connectionKey: String
+    // 语音轮次各自独立，追改只更换草稿，写回始终验证最初的 editor。
+    struct Review {
+        var versions: [(text: String, instruction: String)] = []
+        var prompt = ""
+        var options: [Option] = []
+        var canConfirm: Bool { !versions.isEmpty && options.isEmpty }
+        var waiting: Bool { !versions.isEmpty || !options.isEmpty }
+
+        func choice(_ words: String) -> Int? {
+            let digits = ["一", "二", "三", "四", "五"]
+            for i in options.indices where i < digits.count {
+                let pattern = "^(?:就|只)?(?:用|选|改|要)?第?(?:\(digits[i])|\(i + 1))个?(?:处|版|条|项|种)?(?:吧|就好)?$"
+                if words.range(of: pattern, options: .regularExpression) != nil { return i }
+            }
+            if ["都改", "全部改", "两处都改", "全部替换"].contains(words), options.last?.label == "全部替换" {
+                return options.indices.last
+            }
+            guard words.hasPrefix("只改") || words.hasPrefix("改") else { return nil }
+            let clue = words.replacingOccurrences(of: #"^只?改|(?:的)?(?:那一处|那处|那个|时间|期限)$"#, with: "", options: .regularExpression)
+            guard clue.count >= 2 else { return nil }
+            let hits = options.indices.filter { index in
+                guard let context = options[index].scope else { return false }
+                if context.contains(clue) { return true }
+                return clue == "交稿" && context.contains("前") &&
+                    ["交稿", "提交", "发给", "交给"].contains(where: context.contains)
+            }
+            return hits.count == 1 ? hits[0] : nil
+        }
+    }
+    var review = Review()
+    var remote: RemoteSelection?
+    var original: String? { remote?.text ?? editor?.selectedText }
+    var currentText: String? { review.versions.last?.text ?? original }
+    func acceptsEdit(_ text: String) -> Bool {
+        if remote != nil { return RemoteSelection.accepts(text) }
+        return editor?.acceptsEdit(text) == true
+    }
 
     static func capture(_ focus: PasteFocus?, unchanged: @escaping () -> Bool) -> VoiceEdit? {
         let settings = Settings.current
@@ -42,7 +80,7 @@ struct VoiceEdit {
 
     func valid(for settings: Settings) -> Bool {
         settings.voiceEditing && connectionKey == settings.connectionKey && service == Self.endpoint(settings)
-            && unchanged() && editor?.selectionUnchanged() == true
+            && unchanged() && (remote?.valid ?? editor?.selectionUnchanged()) == true
     }
 
     // 只从口述中判定要不要选。问能否换一种说法、列三个要点都只需一份结果。
@@ -112,7 +150,10 @@ struct VoiceEdit {
         let masked = unquoted(command)
         guard let verbRange = masked.range(of: verb, options: .regularExpression),
               let operation = Range(NSRange(verbRange, in: masked), in: command) else { return .rewrite(original) }
-        let target = unwrap(String(command[..<operation.lowerBound])
+        let targetPhrase = String(command[..<operation.lowerBound])
+        let explicitAll = targetPhrase.range(of: #"(?:全部都|全部|全都|都|统一|通通)\s*$"#, options: .regularExpression) != nil ||
+            intent.range(of: #"^(?:请|麻烦)?(?:帮我|给我)?(?:把|将)?(?:这里)?所有的"#, options: .regularExpression) != nil
+        let target = unwrap(targetPhrase
             .replacingOccurrences(of: #"(?:全部都|全部|全都|都|统一|通通)\s*$"#, with: "", options: .regularExpression)
             .trimmingCharacters(in: trim))
         var tail = command[operation.upperBound...].trimmingCharacters(in: trim)
@@ -123,11 +164,20 @@ struct VoiceEdit {
            let boundary = Range(NSRange(range, in: outside), in: tail)?.lowerBound {
             tail = String(tail[..<boundary]).trimmingCharacters(in: trim)
         }
+        // 「改成四点，哦不，还是五点吧」只采用最后一次明确改口，不处理引用内部。
+        if let correction = outside.range(of: #"[，,。 ]+(?:哦?不对|哦不|说错了|不[，,。 ]+)[，,。 ]*(?:还是|应该是|改成|换成|是)"#, options: .regularExpression),
+           let end = Range(NSRange(correction, in: outside), in: tail)?.upperBound {
+            tail = String(tail[end...]).replacingOccurrences(of: #"吧$"#, with: "", options: .regularExpression)
+        }
         let replacement = unwrap(tail)
         guard !replacement.isEmpty else { return .stop("请说出替换内容") }
         if tail == replacement {
             let style = #"^(?:一种|一个|比较|稍微|更|再)?(?:.{0,10}(?:一点|一些|的词|的说法|的语气|的表达|的风格)(?:吧|吗|儿|$|，)|(?:简洁|简短|委婉|正式|温和|温柔|热情|礼貌|文艺|口语化|自然)(?:点|些|的|$)|(?:英文|中文|日文|英语|日语|法语|德语|韩语|繁体|简体)(?:版|，|$)|[一二三四五六七八九十0-9]+(?:个要点|条|点|段)$)"#
-            if replacement.range(of: style, options: .regularExpression) != nil ||
+            // 「把三点改成五点」指定了原文中的时间，「把这段改成五点」才是分条要求。
+            let hour = #"^[零〇一二两三四五六七八九十0-9]{1,3}点$"#
+            let changesHour = replacement.range(of: hour, options: .regularExpression) != nil &&
+                (target.isEmpty ? source : target).range(of: hour, options: .regularExpression) != nil
+            if (!changesHour && replacement.range(of: style, options: .regularExpression) != nil) ||
                 target.range(of: #"能不能|可以|可不可以|我觉得|想要|语气|风格|能否|麻烦|是不是|[，,]"#, options: .regularExpression) != nil ||
                 choiceCount(sentence) > 1 { return .rewrite(original) }
         }
@@ -141,10 +191,23 @@ struct VoiceEdit {
             return .stop("请重新说出替换内容")
         }
         let protected = VoiceSpelling.ranges(in: source).map { NSRange($0, in: source) }
+        let hits = regex.matches(in: source, range: NSRange(source.startIndex..., in: source)).map(\.range).filter { hit in
+            !protected.contains(where: { NSIntersectionRange($0, hit).length > 0 }) && Range(hit, in: source) != nil
+        }
         let updated = NSMutableString(string: source)
-        for match in regex.matches(in: source, range: NSRange(source.startIndex..., in: source)).reversed() {
-            guard !protected.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) else { continue }
-            updated.replaceCharacters(in: match.range, with: replacement)
+        for hit in hits.reversed() { updated.replaceCharacters(in: hit, with: replacement) }
+        if !explicitAll, hits.count > 1, updated as String != source {
+            guard hits.count <= 4 else { return .stop("匹配较多，请缩小选区或说全部替换") }
+            var options = hits.enumerated().compactMap { index, hit -> Option? in
+                guard let span = Range(hit, in: source) else { return nil }
+                let left = source[..<span.lowerBound].suffix(12).reversed().prefix { !$0.isPunctuation && !$0.isNewline }.reversed()
+                let right = source[span.upperBound...].prefix(16).prefix { !$0.isPunctuation && !$0.isNewline }
+                let label = "第\(index + 1)处  \(String(left))【\(source[span])】\(right)"
+                return Option(label: label, text: source.replacingCharacters(in: span, with: replacement),
+                              scope: String(left) + String(right))
+            }
+            options.append(Option(label: "全部替换", text: updated as String))
+            return .choose(prompt: "哪一处改成「\(replacement.prefix(24))」？", options: options)
         }
         return updated as String == source ? .stop("未找到可替换的文字") : .replace(updated as String)
     }
